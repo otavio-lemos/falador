@@ -30,7 +30,7 @@ const PTY_BRIDGE = join(ROOT, 'services/pty-bridge.py');
 const PTY_BUFFER_MAX_BYTES = 64 * 1024;
 const FLOWS_DIR = process.env.FALADOR_FLOWS_DIR || join(ROOT, 'apps/tui/flows');
 const DIST = join(ROOT, 'apps/web/dist');
-const LOG_FILES = { omlx: 'omlx.log', asr: 'asr.log', tts: 'tts.log', omni: 'omni.log', web: 'web.log' };
+const LOG_FILES = { omlx: 'omlx.log', asr: 'asr.log', tts: 'tts.log', omni: 'omni.log', web: 'web.log', splash: 'splash.log' };
 const PORT = Number(process.env.FALADOR_WEB_PORT ?? 8787);
 
 // Carrega chaves do `.env.falador` quando o host não está via faladorctl (que sourcing
@@ -86,6 +86,9 @@ function getTtsUrl() {
 }
 function getOmniUrl() {
   return process.env.FALADOR_OMNI_URL || 'http://127.0.0.1:8092';
+}
+function getSplashUrl() {
+  return process.env.FALADOR_SPLASH_URL || 'http://127.0.0.1:8000';
 }
 const TEXT_MODEL = 'LFM3-1.7B-MLX-4bit';
 
@@ -970,13 +973,48 @@ async function handleApi(req, res, pathname) {
     return json(res, 200, { flows }), true;
   }
   if (pathname === '/api/services/status' && req.method === 'GET') {
-    const [asr, omlx, tts, omni] = await Promise.all([
+    const [asr, omlx, tts, omni, splash] = await Promise.all([
       probeTcpOk(getAsrUrl()),
       probeHttpOk(`${getOmlxUrl()}/v1/models`),
       probeHttpOk(`${getTtsUrl()}/health`),
       probeHttpOk(`${getOmniUrl()}/health`),
+      probeTcpOk(getSplashUrl()),
     ]);
-    return json(res, 200, { services: { web: true, asr, omlx, tts, omni }, ts: Date.now() }, { 'Cache-Control': 'no-store' }), true;
+    return json(res, 200, { services: { web: true, asr, omlx, tts, omni, splash }, ts: Date.now() }, { 'Cache-Control': 'no-store' }), true;
+  }
+  if (pathname === '/api/services/start' && req.method === 'POST') {
+    try {
+      const body = await readBody(req).catch(() => ({}));
+      // NUNCA chamar faladorctl sem nomes: "stop" sem args mata TODOS (incl. o próprio web :8787).
+      // 'web' é o host — nunca é gerenciado por aqui.
+      const names = Array.isArray(body?.services)
+        ? body.services.filter((s) => typeof s === 'string' && s !== 'web')
+        : [];
+      if (!names.length) return json(res, 200, { ok: true, started: false, services: [] }), true;
+      const child = spawn('bash', ['-c', `FALADOR_SKIP_BUILD=1 ./faladorctl start ${names.join(' ')}`], {
+        cwd: ROOT, detached: true, stdio: 'ignore',
+      });
+      child.unref();
+      return json(res, 200, { ok: true, started: true, services: names }), true;
+    } catch (e) {
+      return json(res, 500, { ok: false, error: String(e) }), true;
+    }
+  }
+  if (pathname === '/api/services/stop' && req.method === 'POST') {
+    try {
+      const body = await readBody(req).catch(() => ({}));
+      const names = Array.isArray(body?.services)
+        ? body.services.filter((s) => typeof s === 'string' && s !== 'web')
+        : [];
+      if (!names.length) return json(res, 200, { ok: true, stopped: false, services: [] }), true;
+      const child = spawn('bash', ['-c', `./faladorctl stop ${names.join(' ')}`], {
+        cwd: ROOT, detached: true, stdio: 'ignore',
+      });
+      child.unref();
+      return json(res, 200, { ok: true, stopped: true, services: names }), true;
+    } catch (e) {
+      return json(res, 500, { ok: false, error: String(e) }), true;
+    }
   }
   if (pathname === '/api/models' && req.method === 'GET') {
     // Fonte única: GET /v1/models do omlx (:8080) com model_type de cada modelo.

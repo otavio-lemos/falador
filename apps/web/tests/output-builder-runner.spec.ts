@@ -36,10 +36,9 @@ test('Mutar esta janela fica habilitado e funcional mesmo em workflow sem Output
   await page.getByRole('combobox', { name: 'Workflow', exact: true }).click();
   await page.getByRole('option', { name: 'tradutor-omni', exact: true }).click();
 
-  // Confirma que tradutor-omni tem Transcription em MLX-AUDIO:8090 e Output em NODE.JS:8787 (write default)
-  await expect(page.locator('.stage-dd').filter({ hasText: 'Transcription' }).locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8090');
-  await expect(page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).locator('.stage-dd-solution')).toHaveText('NODE.JS:8787');
-
+  // Confirma que tradutor-omni tem Speech Translation em MLX-AUDIO:8091 e Output em MLX-AUDIO:8091 (speak default)
+  await expect(page.locator('.stage-dd').filter({ hasText: 'Speech Translation' }).locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
+  await expect(page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
   const muteBtn = page.getByRole('button', { name: 'Mutar esta janela' });
   await expect(muteBtn).toBeVisible();
   await expect(muteBtn).toBeEnabled();
@@ -82,11 +81,11 @@ test('Runner (tradutor): etapa Output exibe Modelo + Idioma e alterna portas NOD
   const langCombo = outputStage.getByRole('combobox').nth(2);
   const portLabel = outputStage.locator('.stage-dd-solution');
 
-  // Inicialmente em modo write: "— (só escrever)" e NODE.JS:8787
-  await expect(portLabel).toHaveText('NODE.JS:8787');
-  await expect(modelCombo).toContainText('— (só escrever)');
-  await expect(langCombo).toBeDisabled();
-  await expect(langCombo).toContainText('— (só escrever)');
+  // Inicialmente em modo speak: modelo selecionado e porta MLX-AUDIO:8091
+  await expect(portLabel).toHaveText('MLX-AUDIO:8091');
+  await expect(modelCombo).not.toContainText('— (só escrever)');
+  await expect(langCombo).not.toBeDisabled();
+  await expect(langCombo).toContainText('Português');
 
   // Dropdown lista somente modelos reais de voz/TTS (exclui STT puro como Voxtral-Realtime, LLMs, d1 e silero-vad)
   await modelCombo.click();
@@ -106,8 +105,6 @@ test('Runner (tradutor): etapa Output exibe Modelo + Idioma e alterna portas NOD
   await langCombo.click();
   await outputStage.getByRole('option', { name: 'Inglês', exact: true }).click();
   await expect(langCombo).toContainText('Inglês');
-
-  // Selecionar LFM3-Omni → MLX-VLM:8092
   await modelCombo.click();
   await outputStage.getByRole('option', { name: 'LFM3-Omni-2B-MLX-8bit', exact: true }).click();
   await expect(portLabel).toHaveText('MLX-VLM:8092');

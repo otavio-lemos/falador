@@ -14,6 +14,7 @@ export interface Stage {
     | 'app'
     | 'model-asr'
     | 'model-asr-lfm3'
+    | 'static'
     | 'model-llm'
     | 'model-translate'
     | 'model-decision'
@@ -33,6 +34,9 @@ export interface Stage {
   secondaryParam?: string;
   secondaryKind?: 'language-optional' | 'language-required' | 'transport';
   secondaryValue?: string;
+  tertiaryParam?: string;
+  tertiaryKind?: 'task-mode';
+  tertiaryValue?: string;
   secondaryLabel?: string;
 }
 
@@ -191,6 +195,17 @@ export function deriveStages(flow: Flow): Stage[] {
         secondaryValue: String(p.language ?? 'Portuguese'),
         secondaryLabel: 'Idioma',
       });
+    } else if (n.type === 'sink.playback') {
+      out.push({
+        key: `playback-${n.id}`,
+        label: 'Playback',
+        accent: accentOf(n.type),
+        nodeId: n.id,
+        nodeType: n.type,
+        param: 'player',
+        kind: 'static',
+        value: 'Playback',
+      });
     } else if (n.type === 'asr.realtime') {
       out.push({
         key: `asr-${n.id}`,
@@ -219,7 +234,7 @@ export function deriveStages(flow: Flow): Stage[] {
           : (p.instruction ? 'Portuguese' : ''),
         secondaryLabel: 'Idioma',
       });
-    } else if (n.type === 'translate.llm') {
+    } else if (n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash') {
       out.push({
         key: `translate-${n.id}`,
         label: 'Translate',
@@ -445,7 +460,7 @@ export function deriveStages(flow: Flow): Stage[] {
       out.push({
         key: `validator-${agentNode.id}`,
         label: 'Validator',
-        accent: '#10b981',
+        accent: accentOf('goal.validator'),
         nodeId: agentNode.id,
         nodeType: 'goal.validator',
         param: 'validatorModel',
@@ -558,7 +573,7 @@ export function inferOutputLanguage(flow: Flow, outputNodeId: string): string {
     seen.add(id);
     const n = byId.get(id);
     if (!n) continue;
-    if ((n.type === 'translate.llm' || n.type === 'llm.omlx' || n.type === 'asr.realtime.translate') && typeof n.params?.targetLanguage === 'string') {
+    if ((n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'llm.omlx' || n.type === 'asr.realtime.translate') && typeof n.params?.targetLanguage === 'string') {
       const lang = n.params.targetLanguage.trim();
       if (lang && lang !== '-' && lang !== '—') return lang;
     }
@@ -573,7 +588,7 @@ export function inferOutputLanguage(flow: Flow, outputNodeId: string): string {
 // os demais = sugestão do assistente (o que o dono lê pra falar).
 export function classifySinks(flow: Flow): { transcription: Set<string>; suggestion: Set<string> } {
   const asrIds = new Set(flow.nodes.filter((n) => n.type.startsWith('asr')).map((n) => n.id));
-  const translateIds = new Set(flow.nodes.filter((n) => n.type === 'translate.llm').map((n) => n.id));
+  const translateIds = new Set(flow.nodes.filter((n) => n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash').map((n) => n.id));
   const directParent = new Map<string, string>();
   for (const e of flow.edges) {
     const toId = e.to.split('.')[0];
@@ -693,7 +708,7 @@ export function sanitizeFlow(
   return {
     ...flow,
     nodes: flow.nodes.map((n) => {
-      if (n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools' || n.type === 'goal.validator') {
+      if (n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'goal.validator') {
         const cur = typeof n.params.model === 'string' ? n.params.model : undefined;
         if (chatModels.length > 0) {
           const resolved = resolveId(cur, chatModels, chatModels[0]);

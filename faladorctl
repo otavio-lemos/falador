@@ -8,7 +8,8 @@ mkdir -p logs
 
 REPO_DIR="$(pwd)"
 SNAP_LFM3_AUDIO="$HOME/.cache/huggingface/hub/models--LiquidAI--LFM3-Audio-2B-MLX-8bit/snapshots/000ea4f93adbfdabd4b24295b5e838f6a1f0ffa8"
-SNAP_NEMOTRON_ASR="$HOME/.lmstudio/models/mlx-community/nemotron-3.5-asr-streaming-0.6b"
+# caminho real = snapshot do cache HF (o path antigo do lmstudio não existe nesta máquina — causava "load failed: Local path not found" no :8090)
+SNAP_NEMOTRON_ASR="$HOME/.cache/huggingface/hub/models--mlx-community--nemotron-3.5-asr-streaming-0.6b/snapshots/e550040c0478027ed679b2b6b0d055502c103663"
 SNAP_LFM3_OMNI="$HOME/.lmstudio/models/LiquidAI/LFM3-Omni-2B-MLX-8bit"
 # Alternativa anterior (Voxtral-Mini-4B-Realtime-2602-4bit):
 # SNAP_VOXTRAL="$HOME/.cache/huggingface/hub/models--mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit/snapshots/fdebf7b2af834a1db4b8a3c99ab7480b333adf9e"
@@ -81,16 +82,23 @@ cmd_status() {
 }
 
 cmd_start() {
-  # rebuild da UI antes de subir (evita servir dist stale)
-  if [ -d apps/web ]; then
-    echo "Build da UI (apps/web)..."
-    (cd apps/web && npm run build) > logs/build.log 2>&1 \
-      && echo "  ✔ build ok (logs/build.log)" \
-      || { echo "  ✖ build falhou — veja logs/build.log"; exit 1; }
+  local only="$*"
+  if [ -z "$only" ]; then
+    # bootstrap: build da UI + sobe SÓ o host web (node.js). Modelos sobem pelo botão Iniciar.
+    if [ "${FALADOR_SKIP_BUILD:-}" != "1" ] && [ -d apps/web ]; then
+      echo "Build da UI (apps/web)..."
+      (cd apps/web && npm run build) > logs/build.log 2>&1 \
+        && echo "  ✔ build ok (logs/build.log)" \
+        || { echo "  ✖ build falhou — veja logs/build.log"; exit 1; }
+    fi
+    only="web"
+    echo "Subindo host web (node.js)..."
+  else
+    echo "Subindo: $only"
   fi
-  echo "Subindo TODOS os serviços: $(names)"
   for s in "${SERVICES[@]}"; do
     IFS='|' read -r name port _ cmd tries <<< "$s"
+    if [ -n "$only" ] && [[ " $only " != *" $name "* ]]; then continue; fi
     if [ -n "$(pid_at_port "$port")" ]; then
       echo "  $name :$port já no ar (pid $(pid_at_port "$port"))"
       continue
@@ -103,6 +111,7 @@ cmd_start() {
   echo "esperando responderem (carga de modelo: ASR é o mais lento)..."
   for s in "${SERVICES[@]}"; do
     IFS='|' read -r name port health cmd tries <<< "$s"
+    if [ -n "$only" ] && [[ " $only " != *" $name "* ]]; then continue; fi
     if wait_up "$name" "$port" "$health" "$tries"; then
       echo "  ✔ $name :$port respondeu"
     else
@@ -116,9 +125,11 @@ cmd_start() {
 }
 
 cmd_stop() {
-  echo "Derrubando TODOS os serviços: $(names)"
+  local only="$*"
+  if [ -n "$only" ]; then echo "Derrubando: $only"; else echo "Derrubando TODOS os serviços: $(names)"; fi
   for s in "${SERVICES[@]}"; do
     IFS='|' read -r name port _ _ _ <<< "$s"
+    if [ -n "$only" ] && [[ " $only " != *" $name "* ]]; then continue; fi
     local pids; pids=$(pids_at_port "$port")
     if [ -n "$pids" ]; then
       for p in $pids; do
@@ -134,6 +145,7 @@ cmd_stop() {
     local vivos=0
     for s in "${SERVICES[@]}"; do
       IFS='|' read -r name port _ _ _ <<< "$s"
+      if [ -n "$only" ] && [[ " $only " != *" $name "* ]]; then continue; fi
       [ -n "$(pid_at_port "$port")" ] && vivos=1
     done
     [ "$vivos" -eq 0 ] && break
@@ -141,6 +153,7 @@ cmd_stop() {
   done
   for s in "${SERVICES[@]}"; do
     IFS='|' read -r name port _ _ _ <<< "$s"
+    if [ -n "$only" ] && [[ " $only " != *" $name "* ]]; then continue; fi
     local pids; pids=$(pids_at_port "$port")
     if [ -n "$pids" ]; then
       for p in $pids; do
@@ -149,7 +162,7 @@ cmd_stop() {
       done
     fi
   done
-  echo "=> todos parados."
+  echo "=> parados."
 }
 
 cmd_restart() {
@@ -164,12 +177,14 @@ cmd_restart() {
 
 case "${1:-}" in
   status)  cmd_status ;;
-  start)   cmd_start ;;
-  stop)    cmd_stop ;;
+  start)   shift; cmd_start "$@" ;;
+  stop)    shift; cmd_stop "$@" ;;
   restart) cmd_restart ;;
   *)
     echo "faladorctl — controle dos serviços do Falador"
     echo "serviços: $(names)"
-    echo "uso: ./faladorctl {start|stop|restart|status}"
+    echo "uso: ./faladorctl {start|stop|restart|status} [nomes...]"
+    echo "  start (sem nomes) = build + host web (node.js); start <nomes> = serviços específicos"
+    echo "  stop (sem nomes) = mata TODOS; stop <nomes> = serviços específicos"
     exit 2 ;;
 esac

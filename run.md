@@ -128,7 +128,7 @@ EOF
 | Flow | O que é |
 |---|---|
 | `entrevista.json` | **Entrevista técnica (ADR-005/006):** captura SCK → ASR streaming → `turn.detector` (`d1`, systemone) → assistente LLM → votação `d1` auto/humano → sugestão na tela (auto) ou card editável (humano) |
-| `tradutor.json` | **Tradução contínua em pipeline:** captura SCK (`Google Chrome`) → ASR Nemotron (`:8090`, EN/PT auto) → `translate.llm` (`LFM3-Omni-2B` no `:8080`, prompt SFT oficial) → Output (`write` padrão; `speak` via `:8091`) |
+| `tradutor.json` | **Tradução contínua em pipeline:** captura SCK (`Google Chrome`) → ASR Nemotron (`:8090`, EN/PT auto) → `translate.llm.omlx` (`LFM3-1.7B` no `:8080`, prompt SFT oficial + sourceLanguage) → Output (`write` padrão; `speak` via `:8091`) |
 | `tradutor-omni.json` | **Tradução nativa ponta-a-ponta com Omni:** captura SCK (`Google Chrome`) → `asr.realtime.translate` (`LFM3-Omni-2B` no `:8092`, `flushSec: 6`, `role:"system"` + `generation_mode:"text"`) → Output (`write` padrão; `speak` via `:8092`) |
 | `especialista-ti.json` | **Ops / SRE auditado (ADR-007/012):** entrevista inicial (`ask_user`) → plano verificável (`update_plan`) → `agent.tools` + SSH persistente (`exec.command`) + RAG BM25 + avaliador independente `validateGoal` |
 | `agente-workflows.json` | **Agente Especialista em Workflows (chat-only):** `capture.ffmpeg` (`chat`) → `agent.tools` com `tool.workflow` (valida/salva workflows e auto-atualiza o `AGENTS.md`) + `tool.web_search` → legendas |
@@ -196,7 +196,96 @@ kill $(lsof -ti :8080)   # omlx
 kill $(lsof -ti :8787)   # host web
 ```
 
-> Se um run estiver em andamento, é educado primeiro `POST /api/stop` no host (resolve gates pendentes como rejeição e manda SIGKILL no runner) e depois derrubar os serviços.
+## 10. Troubleshooting (ffmpeg / SCK / PortAudio)
+
+### ffmpeg avfoundation quebrado (macOS 27.2.1 + ffmpeg 9.0.2)
+- Sintoma: captura só ~25% dos samples (drops por burst), frase incompleta.
+- Causa: regressão no ffmpeg 9.0.2 no macOS 27.2.1 (avfoundation não faz SRC, drops por burst).
+- **Workaround:** use backend `sounddevice` (PortAudio) no `capture.ffmpeg` — captura 100% contínuo.
+- Config: no `capture.ffmpeg`, troque `backend: 'ffmpeg'` por `backend: 'sounddevice'`, `input: 'Microfone'` (ou 'BlackHole 2ch').
+
+### ScreenCaptureKit (SCK) — capture-sck
+- Permissão: **Gravação de Tela** (TCC) em Ajustes → Privacidade e Segurança → Gravação de Tela → adicione o binário `services/capture-sck` OU o terminal/IDE que o roda.
+- Sintoma "app não aparece em 30 s": o app alvo não estava aberto quando o `capture-sck` começou; abra o app ANTES de dar o run.
+- Sintoma "sem display/conteúdo": sem permissão TCC ou SCK não vê o app; reinicie o `capture-sck` depois de dar permissão.
+- **Health check:** `./services/capture-sck --health` → `{"status":"ok","service":"capture-sck","version":"1.0"}`.
+- Listar apps: `./services/capture-sck --list` (JSON com `name` + `bundleId`).
+- Logs: todo log sai no stderr (padrão `[capture-sck] ...`).
+
+### PortAudio (sounddevice)
+- Sintoma "som 2× mais rápido": device configurado em 48 k mas captura pedindo 16 k (ou vice-versa) — PortAudio NÃO faz SRC no macOS.
+- Fix: use `backend: 'sounddevice'` com `input: 'Microfone'` (ou 'BlackHole 2ch'); o sample rate nativo do device é honrado.
+- Sintoma "captura só silêncio": device errado; verifique com `services/capture-sidecar.py --list`.
+
+### Eco / loopback (TTS volta pra captura)
+- Sintoma: fala da tradução volta no SCK e vira texto repetido na legenda.
+- Causa: SCK no modo "todos" (`input: ''`) captura TODOS os apps, incluindo `ffplay`/`afplay`.
+- Fix: SCK captura SÓ o app da call (`input: 'Google Chrome'`). Os sidecars TTS (`ffplay`/`afplay`) são excluídos automaticamente por PID e nome (`excludeNames: 'afplay,ffplay,omlx'`).
+- Teste: `curl -s http://127.0.0.1:8091/health` → deve retornar ok; depois rode `./services/capture-sck --list` para ver apps.
+
+---
+
+## 11. Comandos de gerenciamento de serviços
+
+```bash
+# faladorctl — jeito fácil (recomendado)
+./faladorctl start       # sobe os 4 (omlx, asr, tts, web)
+./faladorctl stop        # derruba TODOS
+./faladorctl restart     # stop → espera porta liberar → start
+./faladorctl status      # lista TODOS com pid + status
+
+# Controle manual por porta
+kill $(lsof -ti :8080 :8090 :8091 :8787)   # derruba TODOS
+kill $(lsof -ti :8091)   # sidecar TTS/tradução
+kill $(lsof -ti :8090)   # ASR streaming
+kill $(lsof -ti :8080)   # omlx
+kill $(lsof -ti :8787)   # host web
+
+# Health checks rápidos
+curl -s http://127.0.0.1:8080/v1/models | jq '.data[].id'
+curl -s http://127.0.0.1:8090/v1/models | jq '.data[].id'
+curl -s http://127.0.0.1:8091/health | jq .
+curl -s http://127.0.0.1:8092/health | jq .
+curl -s http://127.0.0.1:8091 --list | jq .
+curl -s http://127.0.0.1:8787/api/catalog | jq .
+
+# Logs
+tail -f logs/omlx.log      # LLM + decisões
+tail -f logs/asr.log       # ASR streaming
+tail -f logs/tts.log       # TTS + tradução nativa
+tail -f logs/web.log       # host web + runner
+
+# Derrubar serviço específico (SIGTERM + SIGKILL de reserva)
+kill $(lsof -ti :8091)   # sidecar TTS/tradução
+kill $(lsof -ti :8090)   # ASR streaming
+kill $(lsof -ti :8080)   # omlx
+kill $(lsof -ti :8787)   # host web
+
+---
+
+## 12. Problemas comuns (checklist)
+
+| Sintoma | Causa provável | Solução |
+|---|---|---|
+| `capture-sck` não inicia / "sem display" | TCC Gravação de Tela negada | Ajustes → Privacidade → Gravação de Tela → adicione binário/terminal |
+| App não aparece em `--list` | App não está rodando | Abra o app ANTES de rodar o run |
+| `capture-sck` app não aparece em 30s | App não aberto | Abra o app ANTES de dar o run |
+| Captura só ~25% dos samples | ffmpeg avfoundation quebrado | Use `backend: 'sounddevice'` |
+| Som 2× rápido | Sample rate mismatch (PortAudio) | Use device correto (`Microfone` / `BlackHole 2ch`) |
+| Captura só silêncio | Device errado | Verifique com `services/capture-sidecar.py --list` |
+| Fala duplicada / eco | SCK em modo "todos" + TTS no mesmo loop | `input: 'Google Chrome'` (não vazio) + `excludeNames` |
+| TTS lenta / travando | `maxQueue` baixo ou `outputMode: speak` em pipeline lento | Aumente `maxQueue` ou use `outputMode: 'write'` |
+| "run já em andamento" (409) | Runner child vivo | `POST /api/stop` antes de novo run |
+| `401 API key required` no omlx | `.env.falador` não carregado | `faladorctl` faz sourcing; worktree precisa do arquivo |
+| SSH falha `Permission denied` | `sshUser` vazio | `sshUser: "root"` no `exec.command` |
+| `MCP_URL_DENIED` | `transport: 'http'` sem `url` | Preencha `url` no `tool.mcp` |
+| `MCP_SSRF_DENIED` | Redirect HTTP 302 | O validador bloqueia; use URL direta |
+| `EXEC_POLICY_DENIED: allowedHosts vazio` | SSH sem `allowedHosts` | Preencha `allowedHosts: ['192.168.64.7']` |
+| DNS rebinding (`*.nip.io`, `*.xip.io`, etc.) | Domínio resolve para IP privado | Bloqueado automaticamente no `validateExternalUrl` |
+
+---
+
+## 13. Verificação antes de commit (checklist final)
 
 ---
 

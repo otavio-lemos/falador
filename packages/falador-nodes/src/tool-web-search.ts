@@ -13,7 +13,7 @@ import type {
 
 const DEFAULT_ENDPOINT = 'https://api.duckduckgo.com/';
 const FALLBACK_HTML_ENDPOINT = 'https://html.duckduckgo.com/html/';
-const DEFAULT_SEARXNG_URL = 'http://core.searxng.orb.local';
+const DEFAULT_SEARXNG_URL = 'https://core.searxng.orb.local';
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESULTS = 5;
@@ -136,6 +136,16 @@ export function validateExternalUrl(
     host.endsWith('.internal')
   ) {
     return { ok: false, reason: `Host local/interno bloqueado (anti-SSRF): ${host}` };
+  }
+  // Bloqueio de domínios nip.io e similares que resolvem para IPs privados
+  if (
+    host.endsWith('.nip.io') ||
+    host.endsWith('.xip.io') ||
+    host.endsWith('.sslip.io') ||
+    host.endsWith('.lvh.me') ||
+    host.endsWith('.localtest.me')
+  ) {
+    return { ok: false, reason: `Domínio nip.io/similar bloqueado (resolve para IP privado): ${host}` };
   }
   if (isPrivateIpv4(host)) {
     return { ok: false, reason: `IPv4 privado/reservado bloqueado (anti-SSRF): ${host}` };
@@ -742,7 +752,7 @@ export const toolWebSearch: NodeTypeDef = {
       signals: AbortSignal[],
     ): Promise<{ hits: SearchHit[]; status: number }> {
       const searchUrl = buildSearxngSearchUrl(searxngUrl, query);
-      // Permite explicitamente o searxngUrl configurado (ex.: http://core.searxng.orb.local)
+      // Permite explicitamente o searxngUrl configurado (ex.: https://core.searxng.orb.local)
       const { response } = await fetchWithSafeRedirects({
         fetcher,
         url: searchUrl.toString(),

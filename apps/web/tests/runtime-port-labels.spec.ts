@@ -10,20 +10,20 @@ async function openRunner(page: Page, flow: string) {
 const stage = (page: Page, label: string) =>
   page.locator('.stage-dd').filter({ hasText: label }).locator('.stage-dd-solution');
 
-test('Transcription (Voxtral) mostra MLX-AUDIO:8090', async ({ page }) => {
+test('Speech Translation (LFM3-Audio) mostra MLX-AUDIO:8091', async ({ page }) => {
   await openRunner(page, 'tradutor-omni');
-  await expect(stage(page, 'Transcription')).toHaveText('MLX-AUDIO:8090');
+  await expect(stage(page, 'Speech Translation')).toHaveText('MLX-AUDIO:8091');
   await expect(stage(page, 'Input')).toHaveText('NODE.JS:8787');
 
-  const runnerAccent = await page.locator('.stage-dd').filter({ hasText: 'Transcription' })
+  const runnerAccent = await page.locator('.stage-dd').filter({ hasText: 'Speech Translation' })
     .evaluate((el) => getComputedStyle(el).getPropertyValue('--accent').trim());
-  expect(runnerAccent).toBe('#14b8a6');
+  expect(runnerAccent).toBe('#3b82f6');
 
   await page.getByRole('button', { name: 'Builder' }).click();
-  const node = page.locator('.fnode').filter({ hasText: 'asr.realtime' });
+  const node = page.locator('.fnode').filter({ hasText: 'asr.realtime.translate' });
   await expect(node).toHaveCount(1);
   const builderAccent = await node.evaluate((el) => getComputedStyle(el).getPropertyValue('--accent').trim());
-  expect(builderAccent).toBe('#14b8a6');
+  expect(builderAccent).toBe('#3b82f6');
 });
 
 test('trocar modelo do Output mantém a opção Omni no dropdown e troca a porta', async ({ page }) => {
@@ -66,14 +66,14 @@ test('Transcription/Translate/Output mostram as portas dos respectivos serviços
   await openRunner(page, 'tradutor');
   await expect(stage(page, 'Transcription')).toHaveText('MLX-AUDIO:8090');
   await expect(stage(page, 'Translate')).toHaveText('OMLX:8080');
-  // tradutor*.json sai em modo write ("— (só escrever)"); Modelo + Idioma vivem nos dropdowns da etapa Output.
+  // tradutor.json agora sai em modo speak (TTS ativo); Output mostra MLX-AUDIO:8091
   const outStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).first();
   await expect(outStage).toHaveClass(/stage-dd--triple/);
   await expect(outStage.getByRole('combobox')).toHaveCount(3);
-  await expect(stage(page, 'Output')).toHaveText('NODE.JS:8787');
+  await expect(stage(page, 'Output')).toHaveText('MLX-AUDIO:8091');
 
   const outModelCombo = outStage.getByRole('combobox').nth(1);
-  await expect(outModelCombo).toContainText('— (só escrever)');
+  await expect(outModelCombo).not.toContainText('— (só escrever)');
 
   await outModelCombo.click();
   await page.getByRole('option').filter({ hasText: /LFM3-Audio/ }).first().click();

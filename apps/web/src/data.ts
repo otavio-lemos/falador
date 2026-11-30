@@ -16,10 +16,10 @@ export const CATEGORIES: Category[] = [
   { id: 'transcricao', label: 'Transcription', emoji: '💡', accent: '#14b8a6', nodes: ['asr.realtime'] },
   // Omni/mlx-vlm tem executor e porta próprios (:8092) — cor distinta do mlx-audio (:8090/:8091).
   { id: 'omni', label: 'Speech Translation', emoji: '🌐', accent: '#3b82f6', nodes: ['asr.realtime.translate'] },
-  { id: 'pensar', label: 'Reasoning', emoji: '🧠', accent: '#8b5cf6', nodes: ['llm.omlx', 'translate.llm'] },
+  { id: 'pensar', label: 'Reasoning', emoji: '🧠', accent: '#8b5cf6', nodes: ['llm.omlx', 'translate.llm.omlx', 'llm.splash', 'translate.llm.splash'] },
   { id: 'decidir', label: 'Routing', emoji: '🔀', accent: '#f59e0b', nodes: ['turn.detector', 'decision.llm', 'human.approve', 'goal.validator'] },
   { id: 'acoes', label: 'Actions / Connectors', emoji: '⚡', accent: '#f97316', nodes: ['exec.command', 'rag.search', 'tool.mcp', 'tool.workflow', 'tool.web_search', 'tool.crawler', 'agent.tools'] },
-  { id: 'output', label: 'Output', emoji: '🗣️', accent: '#22c55e', nodes: ['sink.captions'] },
+  { id: 'output', label: 'Output', emoji: '🗣️', accent: '#ec4899', nodes: ['sink.captions'] },
   { id: 'teste', label: 'Testing', emoji: '🔧', accent: '#9ca3af', nodes: ['source.tone', 'pipe.delay', 'pipe.parcs', 'sink.collect'], collapsible: true },
 ];
 
@@ -35,7 +35,9 @@ export const NODE_META: Record<string, NodeMeta> = {
   'asr.realtime':  { title: 'Speech to Text (STT)', subtitle: 'Voxtral streaming', desc: 'Converte fala em texto enquanto o outro fala' },
   'asr.realtime.translate':      { title: 'Speech Translation (S2ST)', subtitle: 'LFM3-Audio', desc: 'Ouve e já traduz sem etapa extra de texto' },
   'llm.omlx':      { title: 'LLM', subtitle: 'Sugestão · Tradução · Resposta', desc: 'Recebe texto e gera resposta, tradução ou sugestão' },
-  'translate.llm': { title: 'Translate', subtitle: 'Modelo + idioma (opcional)', desc: 'Traduz texto para o idioma escolhido; selecione — para desabilitar' },
+  'translate.llm.omlx': { title: 'Translate (OMLX)', subtitle: 'Modelo + idioma (opcional)', desc: 'Traduz texto para o idioma escolhido via OMLX; selecione — para desabilitar' },
+  'llm.splash':    { title: 'LLM (Splash)', subtitle: 'Modelo GGUF via Splash', desc: 'LLM genérico via engine externo Splash (GGUF)' },
+  'translate.llm.splash': { title: 'Translate (Splash)', subtitle: 'Modelo GGUF + idioma', desc: 'Tradução via engine externo Splash (GGUF, ex: NLLB, Seamless)' },
   'agent.tools':   { title: 'Tool-calling Agent', subtitle: 'Loop multi-step · OpenAI tools', desc: 'Chama ferramentas conectadas em múltiplos passos até diagnosticar' },
   'turn.detector': { title: 'Turn Detection', subtitle: 'd1-2B semântico', desc: 'Distingue pausa de fim real de pergunta ou solicitação' },
   'decision.llm':  { title: 'Decision / Router', subtitle: 'Escolhe o próximo passo', desc: 'Roteia o fluxo sem precisar de você' },
@@ -71,7 +73,9 @@ export const SHORT_NAMES: Record<string, string> = {
   'asr.realtime': 'Transcription',
   'asr.realtime.translate': 'Speech Translation',
   'llm.omlx': 'LLM',
-  'translate.llm': 'Translate',
+  'translate.llm.omlx': 'Translate',
+  'llm.splash': 'LLM (Splash)',
+  'translate.llm.splash': 'Translate (Splash)',
   'agent.tools': 'Agent',
   'turn.detector': 'Turn Detector',
   'decision.llm': 'Decision',
@@ -94,20 +98,25 @@ export const SHORT_NAMES: Record<string, string> = {
 
 export function shortNodeName(type: string, id: string, params?: Record<string, unknown>): string {
   if (type === 'llm.omlx' && params && params.targetLanguage !== undefined) return 'Translate';
+  if (type === 'translate.llm.omlx') return 'Translate';
+  if (type === 'translate.llm.splash') return 'Translate (Splash)';
   return SHORT_NAMES[type] ?? NODE_META[type]?.title?.split(' ')[0] ?? id;
 }
 
-export function serviceOfNode(type: string, params?: Record<string, unknown>): 'web' | 'asr' | 'omlx' | 'tts' | 'omni' {
+export function serviceOfNode(type: string, params?: Record<string, unknown>): 'web' | 'asr' | 'omlx' | 'tts' | 'omni' | 'splash' {
   if (type === 'asr.realtime') return 'asr';
   if (
     type === 'llm.omlx' ||
-    type === 'translate.llm' ||
+    type === 'translate.llm.omlx' ||
     type === 'agent.tools' ||
     type === 'turn.detector' ||
     type === 'decision.llm' ||
     type === 'goal.validator'
   ) {
     return 'omlx';
+  }
+  if (type === 'llm.splash' || type === 'translate.llm.splash') {
+    return 'splash';
   }
   if (type === 'tts.sts' || type === 'asr.realtime.translate') {
     return String(params?.url ?? '').includes(':8092') || isOmniModel(String(params?.model ?? '')) ? 'omni' : 'tts';
@@ -141,7 +150,24 @@ export function runtimePortOfNode(type: string, params?: Record<string, unknown>
   if (svc === 'tts') return 'MLX-AUDIO:8091';
   if (svc === 'asr') return 'MLX-AUDIO:8090';
   if (svc === 'omlx') return 'OMLX:8080';
+  if (svc === 'splash') return 'SPLASH:8000';
   return 'NODE.JS:8787';
+}
+
+/** Cor única por serviço — usada no título dos blocos de log e nas pílulas da barra de etapas.
+ * Qualquer `nome:porta` tem sempre a mesma cor em qualquer lugar da UI (painel superior
+ * e título do log), para o dono identificar o serviço de relance. */
+export const SERVICE_COLOR: Record<string, string> = {
+  web: '#0369a1',        // NODE.JS:8787 — azul escuro
+  asr: '#14b8a6',        // MLX-AUDIO:8090 — teal
+  omlx: '#f59e0b',       // OMLX:8080 — âmbar
+  tts: '#ec4899',        // MLX-AUDIO:8091 — rosa
+  omni: '#3b82f6',       // MLX-VLM:8092 — azul
+  splash: '#6366f1',     // SPLASH:8000 — índigo
+};
+
+export function serviceColor(svc: string | undefined): string {
+  return svc ? (SERVICE_COLOR[svc] ?? '#94a3b8') : '#94a3b8';
 }
 
 export interface ParamDoc {
@@ -160,7 +186,7 @@ const BACKENDS = [
   { val: 'sck', label: 'Aplicações — ScreenCaptureKit (automático)' },
   { val: 'sounddevice', label: 'Microfone — PortAudio (entrada do sistema)' },
   { val: 'chat', label: 'Chat — entrada de texto interativa' },
-  { val: 'ffmpeg', label: 'ffmpeg — avfoundation (legado)' },
+  // 'ffmpeg' (avfoundation) removido da UI: medido 2026-11-19, ffmpeg 9.0.2 captura só ~25% das samples nesta máquina
 ];
 export const LANGS = [
   { val: 'English', label: 'English (inglês) ★' },
@@ -182,6 +208,9 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     pythonPath: { help: 'python do .venv (backend sounddevice)', def: '.venv/bin/python' },
     sidecarPath: { help: 'capture-sidecar.py (backend sounddevice)', def: 'services/capture-sidecar.py' },
     sckPath: { help: 'binário capture-sck (backend sck)', def: 'services/capture-sck' },
+    excludePids: { help: 'PIDs extras a excluir do SCK (ex.: processo do próprio tradutor)', def: '' },
+    excludeNames: { help: 'nomes de processo excluídos do SCK (anti-eco: o player da própria fala não volta pra captura)', def: 'afplay,ffplay,omlx' },
+    muted: { help: 'inicia a captura muda (sem áudio entra no fluxo)', def: 'false', control: 'toggle' },
     isDefault: { help: 'marca este Input como padrão (controlado pelo botão Microfone/Voz na topbar; fica logo abaixo do seletor de backend)', def: 'false', control: 'toggle' },
   },
   'input.chat': {
@@ -203,6 +232,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
   'asr.realtime.translate': {
     url: { help: 'sidecar de tradução (POST /asr-translate)', def: 'http://127.0.0.1:8091' },
     model: { help: 'modelo multimodal LFM3-Audio', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
+    sourceLanguage: { help: 'idioma de entrada (opcional — ajuda o modelo a traduzir melhor)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
     targetLanguage: { help: 'idioma de saída (vazio = só transcreve no idioma original)', def: '', control: 'dropdown', options: [{ val: '', label: '— (só transcrever)' }, ...LANGS] },
     instruction: { help: 'instrução enviada ao LFM3-Audio com o áudio', def: 'Transcribe and translate to Brazilian Portuguese…', control: 'textarea' },
     sampleRateHz: { help: 'sample rate do PCM (Hz)', def: '16000', control: 'slider', min: 8000, max: 48000, step: 8000, unit: 'Hz' },
@@ -211,9 +241,10 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     maxTranslateChars: { help: 'corta a tradução em N caracteres', def: '4000' },
     outputRequired: { help: 'exige conexão na porta de saída out (OFF = funciona sem nó Output)', def: 'false', control: 'toggle' },
   },
-  'translate.llm': {
+  'translate.llm.omlx': {
     baseUrl: { help: 'servidor OpenAI-compat (omlx)', def: 'http://127.0.0.1:8080' },
     model: { help: 'modelo LLM tradutor (use "-" para passthrough)', def: 'LiquidAI--LFM3-1.7B-MLX-4bit', control: 'model' },
+    sourceLanguage: { help: 'idioma de origem (opcional — melhora qualidade da tradução)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
     targetLanguage: { help: 'idioma de tradução (vazio = desabilitado, apenas repassa)', def: '', control: 'dropdown', options: [{ val: '', label: '— (desabilitado)' }, ...LANGS] },
     temperature: { help: 'criatividade (0.1 = tradução fiel)', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
     maxTokens: { help: 'máximo de tokens gerados', def: '256', control: 'slider', min: 16, max: 2048, step: 16 },
@@ -241,6 +272,26 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     contextTags: { help: 'JSON array opcional de tags para filtrar documentos (ex.: ["nginx","ops"])', def: '[]', control: 'json' },
     contextMaxChars: { help: 'limite máximo de caracteres do bloco RAG injetado no system', def: '2400', control: 'slider', min: 400, max: 8000, step: 200, unit: 'chars' },
   },
+  'llm.splash': {
+    url: { help: 'servidor Splash (OpenAI-compat)', def: 'http://127.0.0.1:8000' },
+    model: { help: 'modelo GGUF no Splash (ex: unsloth/Qwen3.8-27B-GGUF)', def: '', control: 'model' },
+    temperature: { help: 'criatividade', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
+    maxTokens: { help: 'máximo de tokens gerados', def: '512', control: 'slider', min: 16, max: 2048, step: 16 },
+    topP: { help: 'nucleus sampling', def: '0.9', control: 'slider', min: 0, max: 1, step: 0.05 },
+    system: { help: 'system prompt opcional', def: '', control: 'textarea' },
+    enableThinking: { help: 'ativar thinking se modelo suportar', def: 'false', control: 'toggle' },
+    timeoutMs: { help: 'timeout da requisição (ms)', def: '60000', control: 'slider', min: 5000, max: 300000, step: 5000 },
+  },
+  'translate.llm.splash': {
+    url: { help: 'servidor Splash (OpenAI-compat)', def: 'http://127.0.0.1:8000' },
+    model: { help: 'modelo GGUF tradutor no Splash (ex: NLLB, Seamless)', def: '', control: 'model' },
+    sourceLanguage: { help: 'idioma de origem (opcional)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
+    targetLanguage: { help: 'idioma de tradução (vazio = desabilitado)', def: '', control: 'dropdown', options: [{ val: '', label: '— (desabilitado)' }, ...LANGS] },
+    temperature: { help: 'criatividade', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
+    maxTokens: { help: 'máximo de tokens gerados', def: '256', control: 'slider', min: 16, max: 2048, step: 16 },
+    enableThinking: { help: 'ativar thinking se modelo suportar', def: 'false', control: 'toggle' },
+    timeoutMs: { help: 'timeout da requisição (ms)', def: '60000', control: 'slider', min: 5000, max: 300000, step: 5000 },
+  },
   'agent.tools': {
     baseUrl: { help: 'servidor OpenAI-compat (omlx)', def: 'http://127.0.0.1:8080' },
     model: { help: 'modelo de texto com suporte a tool_calls no omlx', def: 'LiquidAI--LFM3-1.7B-MLX-4bit', control: 'model' },
@@ -265,6 +316,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     historyCharBudget: { help: 'orçamento máximo de caracteres no histórico antes de podar', def: '4000', control: 'slider', min: 500, max: 16000, step: 500, unit: 'chars' },
     temperature: { help: 'criatividade (0.1 = objetivo)', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
     maxTokens: { help: 'máximo de tokens por passo do agente', def: '512', control: 'slider', min: 64, max: 4096, step: 64 },
+    checkpointEverySteps: { help: 'a cada N passos o agente registra checkpoint do plano (0 = desliga)', def: '0', control: 'slider', min: 0, max: 12, step: 1 },
   },
   'turn.detector': {
     baseUrl: { help: 'servidor omlx (/v1/systemone)', def: 'http://127.0.0.1:8080' },
@@ -288,6 +340,25 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     cwd: { help: 'diretório de trabalho (apenas transport=local)', def: '' },
     timeoutMs: { help: 'timeout de execução do processo (ms, máx 60000)', def: '15000', control: 'slider', min: 1000, max: 60000, step: 1000, unit: 'ms' },
     maxOutputBytes: { help: 'limite de bytes preservados de stdout/stderr (tail)', def: '32768' },
+    approvalLevel: {
+      help: 'nível de aprovação (o seletor A/B/C do Runner sobrescreve no Run): A = gate em tudo; B = só destrutivos/alteração; C = aprova tudo',
+      def: 'non_readonly',
+      control: 'dropdown',
+      options: [
+        { val: 'ask_all', label: 'A · Perguntar tudo' },
+        { val: 'non_readonly', label: 'B · Só destrutivos/alteração' },
+        { val: 'approve_all', label: 'C · Aprovar tudo' },
+      ],
+    },
+    toolName: { help: 'nome da tool exposta ao agent.tools (vazio = exec_local/exec_ssh)', def: '' },
+    allowedJumpHosts: { help: 'JSON array de bastions permitidos (jumpHosts só aceita hosts daqui)', def: '[]', control: 'json' },
+    sshConfigPath: { help: 'caminho do ~/.ssh/config usado nas conexões', def: '~/.ssh/config' },
+    identityFile: { help: 'chave privada SSH (caminho absoluto)', def: '' },
+    useSshAgent: { help: 'usa o ssh-agent local para autenticação', def: 'false', control: 'toggle' },
+    strictHostKeyChecking: { help: 'verificação de host key do SSH', def: 'yes', control: 'dropdown', options: [{ val: 'yes', label: 'yes — recusa host desconhecido' }, { val: 'accept-new', label: 'accept-new — aceita novos, bloqueia alterados' }] },
+    connectTimeoutSec: { help: 'timeout de conexão SSH (s)', def: '5', control: 'slider', min: 1, max: 30, step: 1, unit: 's' },
+    hostPolicies: { help: 'JSON objeto host→política (ex.: {"192.168.64.7": {"mode":"allowlist"}})', def: '{}', control: 'json' },
+    auditLogPath: { help: 'arquivo JSONL de auditoria das execuções', def: 'logs/exec-audit.jsonl' },
   },
   'rag.search': {
     toolName: { help: 'nome da tool exposta ao agent.tools', def: 'search_docs' },
@@ -325,7 +396,9 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     auditLogPath: { help: 'arquivo JSONL de auditoria das operações de workflow', def: 'logs/exec-audit.jsonl', control: 'text' },
   },
   'tool.web_search': {
-    endpoint: { help: 'endpoint de busca (default DuckDuckGo Instant Answer)', def: 'https://api.duckduckgo.com/', control: 'text' },
+    provider: { help: 'motor de busca', def: 'auto', control: 'dropdown', options: [{ val: 'auto', label: 'auto — tenta searxng, cai pro DDG' }, { val: 'ddg', label: 'ddg — DuckDuckGo Instant Answer' }, { val: 'searxng', label: 'searxng — instância própria' }] },
+    searxngUrl: { help: 'URL da instância SearXNG (provider=searxng/auto)', def: 'https://core.searxng.orb.local', control: 'text' },
+    endpoint: { help: 'endpoint de busca DDG (provider=ddg)', def: 'https://api.duckduckgo.com/', control: 'text' },
     timeoutMs: { help: 'timeout da consulta HTTP (ms, máx 30000)', def: '8000', control: 'slider', min: 1000, max: 30000, step: 1000, unit: 'ms' },
     maxResults: { help: 'número máximo de resultados retornados pela busca', def: '5', control: 'slider', min: 1, max: 15, step: 1 },
     maxChars: { help: 'limite máximo de caracteres retornados por busca ou página', def: '4000', control: 'slider', min: 500, max: 16000, step: 500, unit: 'chars' },
@@ -338,6 +411,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     timeoutMs: { help: 'timeout por página HTTP (ms, 1000 a 30000)', def: '8000', control: 'slider', min: 1000, max: 30000, step: 1000, unit: 'ms' },
     maxCharsPerPage: { help: 'limite máximo de caracteres extraídos por página', def: '4000', control: 'slider', min: 500, max: 16000, step: 500, unit: 'chars' },
     maxTotalChars: { help: 'limite máximo de caracteres no relatório consolidado', def: '16000', control: 'slider', min: 1000, max: 32000, step: 1000, unit: 'chars' },
+    maxBytes: { help: 'limite máximo de bytes lidos por resposta HTTP (trunca além disso)', def: '2097152' },
     userAgent: { help: 'cabeçalho User-Agent enviado nas requisições HTTP', def: 'FaladorCrawler/1.0 (local-on-device)', control: 'text' },
   },
   'decision.llm': {
@@ -358,7 +432,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     voice: { help: 'voz do modelo', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
     sampleRateHz: { help: 'sample rate (sidecar entrega 24 kHz)', def: '24000', control: 'slider', min: 16000, max: 48000, step: 8000, unit: 'Hz' },
     timeoutMs: { help: 'timeout da síntese (ms)', def: '60000' },
-    speakOn: { help: 'quando falar: final = só no fim; partial = ao vivo', def: 'final', control: 'dropdown', options: [{ val: 'final', label: 'final — só no fim' }, { val: 'partial', label: 'partial — ao vivo' }] },
+    speakOn: { help: 'quando falar: final = só no fim da frase; always = ao vivo (cada parcial)', def: 'final', control: 'dropdown', options: [{ val: 'final', label: 'final — só no fim' }, { val: 'always', label: 'always — ao vivo (parciais)' }] },
     maxTextChars: { help: 'corta o texto em N caracteres', def: '2000' },
   },
   'sink.captions': {
@@ -391,6 +465,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     tempDir: { help: 'diretório dos WAVs temporários', def: '(tmp do sistema)' },
     playbackRate: { help: 'velocidade da fala (1.0 = normal; >1 mais rápido, reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
     maxQueue: { help: 'falas pendentes (ao vivo: descarta backlog antigo, mantém a mais recente)', def: '2', control: 'slider', min: 1, max: 8, step: 1 },
+    muted: { help: 'inicia sem tocar áudio (legendas/fluxo siguen firmes)', def: 'false', control: 'toggle' },
   },
   'human.approve': {
     mode: {

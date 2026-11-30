@@ -1,7 +1,9 @@
 // falador-nodes — ponto de entrada: registro dos nós reais
 import type { Registry } from '../../falador-graph/src/index.ts';
 import { llmOmlx } from './llm-omlx.ts';
-import { translateLlm } from './translate-llm.ts';
+import { translateLlmOmlx } from './translate-llm-omlx.ts';
+import { llmSplash } from './llm-splash.ts';
+import { translateLlmSplash } from './translate-llm-splash.ts';
 import { ttsSts } from './tts-sts.ts';
 import { asrRealtime, LFM3_AUDIO_SNAPSHOT } from './asr-realtime.ts';
 import { asrLfm3 } from './asr-lfm3.ts';
@@ -21,8 +23,11 @@ import { toolCrawler } from './tool-crawler.ts';
 import { goalValidator } from './goal-validator.ts';
 
 export { llmOmlx, type ContextProvider } from './llm-omlx.ts';
-export { translateLlm } from './translate-llm.ts';
+export { translateLlmOmlx } from './translate-llm-omlx.ts';
+export { llmSplash } from './llm-splash.ts';
+export { translateLlmSplash } from './translate-llm-splash.ts';
 export { ttsSts, type AudioChunkPayload } from './tts-sts.ts';
+export { splash } from './splash.ts';
 export { asrRealtime, LFM3_AUDIO_SNAPSHOT, VOXTRAL_SNAPSHOT } from './asr-realtime.ts';
 export { asrLfm3 } from './asr-lfm3.ts';
 export { captureFfmpeg } from './capture-ffmpeg.ts';
@@ -98,7 +103,9 @@ export { postJsonBytes, postSse, payloadText, omlxAuthHeaders } from './sse.ts';
 export function registerFaladorNodes(registry: Registry): Registry {
   return registry
     .register(llmOmlx)
-    .register(translateLlm)
+    .register(translateLlmOmlx)
+    .register(llmSplash)
+    .register(translateLlmSplash)
     .register(ttsSts)
     .register(asrRealtime)
     .register(asrLfm3)

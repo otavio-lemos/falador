@@ -11,7 +11,7 @@ export const PORT_COLOR: Record<string, string> = {
   pcm16k:         '#06b6d4', // ciano   — áudio bruto
   tokens_parcial: '#a855f7', // roxo    — texto streaming
   phrase:         '#f59e0b', // âmbar   — texto completo
-  audio_chunk:    '#22c55e', // verde   — áudio processado
+  audio_chunk:    '#ec4899', // rosa   — áudio processado
   tool:           '#0ea5e9', // azul    — conector de ferramenta (bidirecional)
   decider:        '#f59e0b', // âmbar   — triagem de risco / d1
   gate:           '#ec4899', // rosa    — aprovação humana

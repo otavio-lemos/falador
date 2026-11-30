@@ -453,7 +453,7 @@ test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do en
       // flushSec 10: a janela precisa caber a utterance INTEIRA — corte no meio da frase
       // faz o LFM3-Audio transcrever o fragmento em vez de traduzir (medido 2026-11-19:
       // áudio 4,64 s, janela 3 s → "O Quick Brown Fox" sem traduzir; inteiro → PT completo).
-      { id: 'asr3', type: 'asr.realtime.translate', params: { url: 'http://127.0.0.1:8091', flushSec: 10, sampleRateHz: sampleRate } },
+      { id: 'asr3', type: 'asr.realtime.translate', params: { url: 'http://127.0.0.1:8091', flushSec: 10, sampleRateHz: sampleRate, targetLanguage: 'Portuguese' } },
       { id: 'snk', type: 'sink.collect' },
     ],
     edges: [

@@ -50,7 +50,7 @@ import {
 } from '@carbon/icons-react';
 import type { Runner, Gate, AgentStep, Caption, AuditEvent } from '../useRunner';
 import { exportSession, gateAction, setAudioMute, type Flow, type ContextDoc, type ServiceStatusMap } from '../api';
-import { CATEGORIES, accentOf, isAsrLfm3Model, runtimePortOfNode } from '../data';
+import { CATEGORIES, accentOf, isAsrLfm3Model, runtimePortOfNode, serviceColor, serviceOfNode } from '../data';
 import { openPopout, type PopoutPanel } from '../popout';
 import {
   deriveStages,
@@ -73,10 +73,60 @@ import { Markdown, downloadMarkdown, reportMarkdown } from '../components/Markdo
 
 const WEBHOOK_STORAGE_KEY = 'falador.webhookUrl';
 const THOUGHTS_STORAGE_KEY = 'falador.showThoughts';
-const SUGGESTED_PROMPTS = [
-  'O que está rodando agora?',
-  'Mostre o último erro do run',
-  'Resuma a auditoria desta sessão',
+// PROMPT FALADOR — 10 prompts pré-definidos para especialista-ti
+const TASK_MODE_ITEMS = [
+  { id: 'asr', label: 'ASR (fala→texto)' },
+  { id: 's2tt', label: 'S2TT (fala→texto)' },
+  { id: 's2st', label: 'S2ST (fala→fala)' },
+  { id: 'both', label: 'Fala + Texto' },
+  { id: 't2tt', label: 'T2TT (texto→texto)' },
+  { id: 't2st', label: 'T2ST (texto→fala)' },
+];
+interface PromptFaladorItem {
+  id: string;
+  label: string;
+  template: string;
+  requiresFields: string[];
+}
+
+const PROMPT_FALADOR_ITEMS: PromptFaladorItem[] = [
+  { id: '1', label: 'ANALISE DE RUNTIME E INVENTÁRIO', template: '1- ANALISE DE RUNTIME E INVENTÁRIO', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'] },
+  { id: '2', label: 'ANALISE PROFUNDA DE NETWORK E SEGURANÇA', template: '2- ANALISE PROFUNDA DE NETWORK E SEGURANÇA COM O FALADOR NO IP [   .   .   .   ]', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'] },
+  { id: '3', label: 'ANALISE DE LOGS DO SISTEMA', template: '3- ANALISE DE LOGS DO SISTEMA', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'] },
+  { id: '4', label: 'ANALISE DO BANCO DE DADOS', template: '4- ANALISE DO BANCO DE DADOS [ESCREVA NOME DA SOLUÇÃO] PELO MOTIVO DE [MOTIVO]. USE OS ACESSOS USERDB: USERDBPW: USERHOME: OUTRAS INFOS CASO NECESSÁRIO.', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy', 'dbname', 'dbreason', 'userdb', 'userdbpw', 'userhome'] },
+  { id: '5', label: 'ANALISE DE USUÁRIOS, GRUPOS, AUTENTICAÇÃO', template: '5- ANALISE DE USUÁRIOS, GRUPOS, AUTENTICAÇÃO', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'] },
+  { id: '6', label: 'ANALISE DA SOLUÇÃO', template: '6- ANALISE DA SOLUÇÃO [DESCREVA A SOLUÇÃO E DE DICAS AUXILIANDO O FALADOR]', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy', 'solucaodesc'] },
+  { id: '7', label: 'INSTALE A SOLUÇÃO', template: '7- INSTALE A SOLUÇÃO [DESCREVA FONTE, CONFIG DESEJADA, DE DICAS, MANUAIS FONTES DE CONHECIMENTO]', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy', 'fontesolucao', 'configdesejada', 'dicas', 'manuais'] },
+  { id: '8', label: 'CONFIGURAR CLIENTES', template: '8- CONFIGURAR CLIENTES [SATELLITE, ANSIBLE, KERBEROS, VM, WORKER] COM BASE NO [SOURCES DE CONHECIMENTO]', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy', 'clienttypes', 'sourcesconhecimento'] },
+  { id: '9', label: 'CONFIGURAR SERVIDOR', template: '9- CONFIGURAR SERVIDOR [DESCREVA SOLUCAO] COM BASE NO [SOURCES DE CONHECIMENTO]', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy', 'servidordesc', 'sourcesconhecimento'] },
+  { id: '10', label: 'ESTOU COM SORTE', template: '10- ESTOU COM SORTE.', requiresFields: ['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'] },
+];
+
+const SSH_FIELDS = [
+  { id: 'ips', label: 'IP OU IPS', type: 'text', placeholder: 'ex: 192.168.1.10,192.168.1.11' },
+  { id: 'user', label: 'USER', type: 'text', placeholder: 'ex: admin' },
+  { id: 'userpw', label: 'USERPW', type: 'password', placeholder: 'senha do usuário' },
+  { id: 'bastion', label: 'BASTION', type: 'text', placeholder: 'ex: bastion.empresa.com' },
+  { id: 'bastionpw', label: 'BASTIONPW', type: 'password', placeholder: 'senha do bastion' },
+  { id: 'sshport', label: 'SSHPORT', type: 'text', placeholder: 'ex: 22' },
+  { id: 'sshtunnel', label: 'SSHTUNNEL', type: 'text', placeholder: 'ex: true/false' },
+  { id: 'sshproxy', label: 'SSHPROXY', type: 'text', placeholder: 'ex: proxy.empresa.com:8080' },
+];
+
+const EXTRA_FIELDS = [
+  { id: 'dbname', label: 'NOME DA SOLUÇÃO (DB)', type: 'text', placeholder: 'ex: PostgreSQL, MySQL' },
+  { id: 'dbreason', label: 'MOTIVO', type: 'text', placeholder: 'ex: performance, backup, migração' },
+  { id: 'userdb', label: 'USERDB', type: 'text', placeholder: 'ex: postgres' },
+  { id: 'userdbpw', label: 'USERDBPW', type: 'password', placeholder: 'senha do banco' },
+  { id: 'userhome', label: 'USERHOME', type: 'text', placeholder: 'ex: /var/lib/postgresql' },
+  { id: 'solucaodesc', label: 'DESCREVA A SOLUÇÃO', type: 'text', placeholder: 'ex: nginx reverse proxy com SSL' },
+  { id: 'fontesolucao', label: 'FONTE', type: 'text', placeholder: 'ex: github.com/user/repo, docker hub' },
+  { id: 'configdesejada', label: 'CONFIG DESEJADA', type: 'text', placeholder: 'ex: porta 80/443, rate limiting' },
+  { id: 'dicas', label: 'DICAS', type: 'text', placeholder: 'ex: usar certbot para SSL' },
+  { id: 'manuais', label: 'MANUAIS/FONTES', type: 'text', placeholder: 'ex: docs.oficiais.com' },
+  { id: 'clienttypes', label: 'TIPOS DE CLIENTES', type: 'text', placeholder: 'ex: satellite, ansible, kerberos' },
+  { id: 'sourcesconhecimento', label: 'SOURCES CONHECIMENTO', type: 'text', placeholder: 'ex: wiki.empresa.com, runbooks' },
+  { id: 'servidordesc', label: 'DESCREVA SOLUÇÃO', type: 'text', placeholder: 'ex: kubernetes cluster v1.28' },
 ];
 
 interface AuditFocus { nodeId: string; token: number }
@@ -98,6 +148,7 @@ interface Props {
   onUploadDoc: (file: File, tags?: string[]) => void;
   onRemoveDoc: (name: string) => void;
   onStart: (flow: Flow) => void;
+  onStop?: () => void;
   flows: { name: string; description: string }[];
   currentFlow: string;
   onSwitchFlow: (name: string) => void;
@@ -439,7 +490,7 @@ export function LiveView({
   runner, flow, scenarioName, theme, onToggleTheme,
   inputMode, outputMode, inputResetTick = 0, onToggleMicMute,
   models, apps, contextDocs,
-  onUploadDoc, onRemoveDoc, onStart, flows, currentFlow,
+  onUploadDoc, onRemoveDoc, onStart, onStop, flows, currentFlow,
   onSwitchFlow, onUpdateStage, onRegenerate, onServiceStatus, onNotify, onGoBuilder, onExit, onReset, resetSignal, popout, popoutServiceId,
 }: Props) {
   const stages = useMemo(() => deriveStages(flow), [flow]);
@@ -486,6 +537,14 @@ export function LiveView({
   const [exportOpen, setExportOpen] = useState(false);
   const [gateHistory, setGateHistory] = useState<GateHistoryItem[]>([]);
   const [auditFocus, setAuditFocus] = useState<AuditFocus | null>(null);
+  // PROMPT FALADOR modal state
+  const [promptFaladorOpen, setPromptFaladorOpen] = useState(false);
+  const [promptFaladorSsh, setPromptFaladorSsh] = useState<Record<string, string>>({
+    ips: '', user: '', userpw: '', bastion: '', bastionpw: '', sshport: '22', sshtunnel: 'true', sshproxy: '',
+  });
+  const [promptFaladorSelected, setPromptFaladorSelected] = useState<string[]>([]);
+  const [promptFaladorParallel, setPromptFaladorParallel] = useState(true);
+  const [promptFaladorExtraFields, setPromptFaladorExtraFields] = useState<Record<string, Record<string, string>>>({});
   const [planExpanded, setPlanExpanded] = useState(true);
   // Uma janela de browser real, reaproveitada. Nunca about:blank, nunca innerHTML.
   const consoleWinRef = useRef<Window | null>(null);
@@ -774,14 +833,14 @@ export function LiveView({
         title: sourceLabel(c.nodeId),
         subtitle: isStt
           ? (source?.type === 'asr.realtime.translate' ? 'STT + tradução' : 'STT')
-          : source?.type === 'translate.llm' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
+          : source?.type === 'translate.llm.omlx' || source?.type === 'translate.llm.splash' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
             ? 'Tradução'
             : 'Resposta',
         text: c.text,
         ts: c.ts,
         tag: isStt
           ? (captureApp || (source?.type === 'asr.realtime.translate' ? 'Tradução' : 'ASR'))
-          : (source?.type === 'agent.tools' ? 'Especialista' : source?.type === 'translate.llm' ? 'Tradução' : 'Resposta'),
+          : (source?.type === 'agent.tools' ? 'Especialista' : source?.type === 'translate.llm.omlx' || source?.type === 'translate.llm.splash' ? 'Tradução' : 'Resposta'),
         nodeType: source?.type,
       });
     }
@@ -982,6 +1041,78 @@ export function LiveView({
     } finally {
       setExporting(false);
     }
+  };
+
+  const handlePromptFaladorExecute = async () => {
+    if (promptFaladorSelected.length === 0) return;
+    
+    const sshConfig = promptFaladorSsh;
+    const extraFields = promptFaladorExtraFields;
+    
+    // Build the prompt messages for each selected item
+    const prompts = promptFaladorSelected.map((id) => {
+      const item = PROMPT_FALADOR_ITEMS.find((p) => p.id === id);
+      if (!item) return '';
+      
+      let prompt = item.template;
+      
+      // Replace SSH fields
+      for (const [key, value] of Object.entries(sshConfig)) {
+        prompt = prompt.replace(new RegExp(`\[${key.toUpperCase()}\]`, 'g'), value);
+        prompt = prompt.replace(new RegExp(`\[${key}\]`, 'g'), value);
+      }
+      
+      // Replace extra fields for this specific item
+      const itemExtra = extraFields[id] || {};
+      for (const [key, value] of Object.entries(itemExtra)) {
+        prompt = prompt.replace(new RegExp(`\[${key.toUpperCase()}\]`, 'g'), value);
+        prompt = prompt.replace(new RegExp(`\[${key}\]`, 'g'), value);
+      }
+      
+      // Replace remaining placeholders with empty or defaults
+      prompt = prompt.replace(/\[[A-Z_\.]+\]/g, '');
+      
+      return prompt.trim();
+    }).filter(Boolean);
+    
+    if (prompts.length === 0) return;
+    
+    setPromptFaladorOpen(false);
+    
+    // Send prompts to chat input - if parallel, send all at once; if sequential, chain them
+    if (promptFaladorParallel) {
+      // Send all prompts as separate chat messages
+      for (const prompt of prompts) {
+        if (chatNode) {
+          await runner.sendChat(prompt, chatNode.id);
+        }
+        // Small delay to avoid overwhelming
+        await new Promise(r => setTimeout(r, 100));
+      }
+    } else {
+      // Sequential - send one, wait for response, send next
+      for (const prompt of prompts) {
+        if (chatNode) {
+          await runner.sendChat(prompt, chatNode.id);
+        }
+        // Wait for agent to respond (wait for a caption from agent)
+        await new Promise<void>((resolve) => {
+          const checkResponse = setInterval(() => {
+            const lastAgentCaption = [...runner.captions].reverse().find(
+              (c) => c.final && c.kind !== 'stt' && !sinks.transcription.has(c.nodeId)
+            );
+            if (lastAgentCaption && lastAgentCaption.ts > Date.now() - 5000) {
+              clearInterval(checkResponse);
+              resolve();
+            }
+          }, 1000);
+          // Timeout after 60 seconds
+          setTimeout(() => { clearInterval(checkResponse); resolve(); }, 60000);
+        });
+      }
+    }
+    
+    onNotify?.(`${prompts.length} prompt(s) ${promptFaladorParallel ? 'em paralelo' : 'sequencial'} enviados para o agente.`);
   };
 
   const bd = runner.latencyBreakdown;
@@ -1603,22 +1734,15 @@ export function LiveView({
                 <div className="live-chat-log" ref={chatLogRef} onScroll={handleChatScroll}>
                   {conversation.length === 0 && !liveAgent && !gateCard && !errorCard && (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.5rem' }}>
-                      <p className="live-chat-empty" style={{ margin: 0 }}>
-                        {runner.running ? 'Envie uma mensagem para conversar com o agente.' : 'Inicie a sessão para conversar com o agente.'}
-                      </p>
-                      {inputMode === 'chat' && !runner.running && (
-                        <>
-                          {SUGGESTED_PROMPTS.map((p) => (
-                            <Button
-                              key={p}
-                              kind="ghost"
-                              size="sm"
-                              onClick={() => setChatInput(p)}
-                            >
-                              {p}
-                            </Button>
-                          ))}
-                        </>
+                      {inputMode === 'chat' && !runner.running && currentFlow === 'especialista-ti' && (
+                        <Button
+                          className="prompt-falador-btn"
+                          kind="tertiary"
+                          size="sm"
+                          onClick={() => window.open('/prompt-falador', 'prompt-falador', 'width=950,height=700,scrollbars=yes,resizable=yes')}
+                        >
+                          Prompt Falador
+                        </Button>
                       )}
                     </div>
                   )}
@@ -1648,7 +1772,7 @@ export function LiveView({
                       labelText="Mensagem"
                       hideLabel
                       size="sm"
-                      placeholder={runner.running ? chatPlaceholder : 'Inicie a sessão para conversar...'}
+                      placeholder={chatPlaceholder}
                       value={chatInput}
                       disabled={!runner.running || sendingChat || !chatNode}
                       onChange={(e) => setChatInput(e.target.value)}
@@ -1730,7 +1854,7 @@ export function LiveView({
                   labelText="Mensagem"
                   hideLabel
                   size="sm"
-                  placeholder={runner.running ? chatPlaceholder : 'Inicie a sessão para conversar...'}
+                  placeholder={chatPlaceholder}
                   value={chatInput}
                   disabled={!runner.running || sendingChat || !chatNode}
                   onChange={(e) => setChatInput(e.target.value)}
@@ -1861,7 +1985,7 @@ export function LiveView({
             kind={runner.running ? 'secondary' : 'primary'}
             size="sm"
             renderIcon={runner.running ? Pause : Play}
-            onClick={() => (runner.running ? runner.stop() : onStart(flow))}
+            onClick={() => (runner.running ? (onStop ?? runner.stop)() : onStart(flow))}
           >
             {runner.running ? 'Pausar' : 'Iniciar'}
           </Button>
@@ -1917,6 +2041,7 @@ export function LiveView({
                 : langItems;
               const activeNodeParams = flow.nodes.find((n) => n.id === s.nodeId)?.params;
               const solutionLabel = runtimePortOfNode(s.nodeType, activeNodeParams);
+              const svc = serviceOfNode(s.nodeType, activeNodeParams);
               const selectedPrimaryItem =
                 items.find(
                   (i) =>
@@ -1932,7 +2057,7 @@ export function LiveView({
                   <span className="stage-dd-label">
                     {grp.label}
                     {solutionLabel && (
-                      <span className="stage-dd-solution">
+                      <span className="stage-dd-solution" style={{ background: serviceColor(svc) }}>
                         {solutionLabel}
                       </span>
                     )}
@@ -1977,6 +2102,20 @@ export function LiveView({
                         onChange={({ selectedItem }) =>
                           selectedItem && onUpdateStage(s.nodeId, s.secondaryParam!, selectedItem.id)
                         }
+                      />
+                    )}
+                    {s.tertiaryParam && (
+                      <Dropdown
+                        id={`stage-${s.key}-ter`}
+                        className="stage-sec-select"
+                        size="sm"
+                        titleText="Tarefa"
+                        hideLabel
+                        label="Tarefa"
+                        items={TASK_MODE_ITEMS}
+                        itemToString={(it) => (it ? it.label : '')}
+                        selectedItem={TASK_MODE_ITEMS.find((i) => i.id === (s.tertiaryValue ?? 's2tt')) ?? TASK_MODE_ITEMS[0]}
+                        onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.tertiaryParam!, selectedItem.id)}
                       />
                     )}
                   </div>
@@ -2087,6 +2226,109 @@ export function LiveView({
           onChange={(e) => setWebhookUrl(e.target.value)}
         />
         {exportResult && <p className="export-modal-result">{exportResult}</p>}
+      </Modal>
+
+      {/* PROMPT FALADOR Modal */}
+      <Modal
+        open={promptFaladorOpen}
+        onRequestClose={() => setPromptFaladorOpen(false)}
+        modalHeading="PROMPT FALADOR — especialista-ti"
+        primaryButtonText="Executar"
+        secondaryButtonText="Cancelar"
+        primaryButtonDisabled={promptFaladorSelected.length === 0}
+        onRequestSubmit={() => void handlePromptFaladorExecute()}
+        size="lg"
+      >
+        <div className="prompt-falador-modal">
+          {/* SSH Config Fields - First Line */}
+          <div className="prompt-falador-ssh-row">
+            {SSH_FIELDS.map((field) => (
+              <TextInput
+                key={field.id}
+                id={`prompt-falador-${field.id}`}
+                labelText={field.label}
+                hideLabel
+                type={field.type}
+                size="sm"
+                placeholder={field.placeholder}
+                value={promptFaladorSsh[field.id]}
+                onChange={(e) => setPromptFaladorSsh((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                style={{ minWidth: '140px', flex: 1 }}
+              />
+            ))}
+          </div>
+
+          {/* Extra fields for specific prompts */}
+          {promptFaladorSelected.some((id) => PROMPT_FALADOR_ITEMS.find((p) => p.id === id)?.requiresFields.some((f) => !['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'].includes(f))) && (
+            <div className="prompt-falador-extra-row">
+              {promptFaladorSelected.flatMap((id) => {
+                const item = PROMPT_FALADOR_ITEMS.find((p) => p.id === id);
+                if (!item) return [];
+                return item.requiresFields
+                  .filter((f) => !['ips', 'user', 'userpw', 'bastion', 'bastionpw', 'sshport', 'sshtunnel', 'sshproxy'].includes(f))
+                  .map((f) => {
+                    const fieldDef = EXTRA_FIELDS.find((ef) => ef.id === f);
+                    if (!fieldDef) return null;
+                    return (
+                      <TextInput
+                        key={`${id}-${f}`}
+                        id={`prompt-falador-${id}-${f}`}
+                        labelText={fieldDef.label}
+                        hideLabel
+                        type={fieldDef.type}
+                        size="sm"
+                        placeholder={fieldDef.placeholder}
+                        value={promptFaladorExtraFields[id]?.[f] ?? ''}
+                        onChange={(e) => setPromptFaladorExtraFields((prev) => ({
+                          ...prev,
+                          [id]: { ...prev[id], [f]: e.target.value },
+                        }))}
+                        style={{ minWidth: '180px', flex: 1 }}
+                      />
+                    );
+                  });
+              })}
+            </div>
+          )}
+
+          {/* Prompts List with Checkboxes and Reorder */}
+          <div className="prompt-falador-prompts">
+            {PROMPT_FALADOR_ITEMS.map((item) => (
+              <div key={item.id} className="prompt-falador-item">
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', width: '100%', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={promptFaladorSelected.includes(item.id)}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setPromptFaladorSelected((prev) => [...prev, item.id]);
+                      } else {
+                        setPromptFaladorSelected((prev) => prev.filter((x) => x !== item.id));
+                      }
+                    }}
+                  />
+                  <span style={{ flex: 1, fontWeight: 500 }}>{item.label}</span>
+                  <span style={{ color: 'var(--cds-support-01)', fontSize: '0.85rem' }}>{item.id}</span>
+                </label>
+              </div>
+            ))}
+          </div>
+
+          {/* Parallel/Sequential Toggle */}
+          <div className="prompt-falador-options">
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <input
+                type="checkbox"
+                checked={promptFaladorParallel}
+                onChange={(e) => setPromptFaladorParallel(e.target.checked)}
+              />
+              <span>Executar em paralelo (múltiplos terminais simultâneos)</span>
+            </label>
+            <p style={{ fontSize: '0.8rem', color: 'var(--cds-support-01)', marginTop: '0.25rem' }}>
+              Desmarcado = sequencial (aguarda finalizar cada task antes da próxima)
+            </p>
+          </div>
+        </div>
       </Modal>
 
 

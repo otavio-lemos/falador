@@ -99,7 +99,7 @@ test('--catalog: uma linha JSON, catálogo completo e saídas dinâmicas marcada
   assert.equal(lines.length, 1, '--catalog deve emitir exatamente uma linha');
   const cat = JSON.parse(lines[0]);
   assert.equal(cat.type, 'catalog');
-  assert.equal(cat.nodes.length, 24, `esperado 24 nós, veio ${cat.nodes.length}`);
+  assert.equal(cat.nodes.length, 26, `esperado 26 nós (seamless/streaming removidos 2026-11-30), veio ${cat.nodes.length}`);
   for (const n of cat.nodes) {
     assert.equal(typeof n.type, 'string');
     assert.ok(Array.isArray(n.inputs) && Array.isArray(n.outputs), `${n.type} sem portas`);
@@ -386,7 +386,7 @@ test('gate_action com rejectionText registra a mensagem recusada no stream', asy
 test('apps/tui/flows contém os workflows canônicos e todos passam em validateFlow sem modo legado', () => {
   const flowsDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'tui', 'flows');
   const jsonFiles = readdirSync(flowsDir).filter((f) => !f.startsWith('.') && f.endsWith('.json')).sort();
-  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'tradutor-omni.json', 'tradutor.json']);
+  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'tradutor-bloqueio.json', 'tradutor-omni.json', 'tradutor.json']);
   const reg = registerFaladorNodes(createRegistry())
     .register(sourceTone)
     .register(pipeDelay)

@@ -14,17 +14,20 @@ const DEFAULT_INSTRUCTION =
 
 export const asrLfm3: NodeTypeDef = {
   type: 'asr.realtime.translate',
-  paramNames: ['url', 'model', 'targetLanguage', 'instruction', 'sampleRateHz', 'flushSec', 'timeoutMs', 'maxTranslateChars', 'outputRequired'],
+  paramNames: ['url', 'model', 'sourceLanguage', 'targetLanguage', 'instruction', 'sampleRateHz', 'flushSec', 'timeoutMs', 'maxTranslateChars', 'outputRequired'],
   bindingNames: ['__onCaption'],
   inputs: [{ name: 'in', type: 'pcm16k' }],
   outputs: [{ name: 'out', type: 'tokens_parcial', required: false }],
   outputsFor: (p) => [{ name: 'out', type: 'tokens_parcial', required: p.outputRequired === true }],
   validateParams: (p) => {
     const errs: { path: string; code: string; message: string }[] = [];
-    for (const k of ['url', 'model', 'targetLanguage', 'instruction']) {
+    for (const k of ['url', 'model', 'targetLanguage', 'instruction'] as const) {
       if (p[k] !== undefined && typeof p[k] !== 'string') {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
       }
+    }
+    if (p.sourceLanguage !== undefined && typeof p.sourceLanguage !== 'string') {
+      errs.push({ path: 'params.sourceLanguage', code: 'INVALID_PARAM', message: 'sourceLanguage deve ser string' });
     }
     for (const k of ['sampleRateHz', 'flushSec', 'timeoutMs', 'maxTranslateChars'] as const) {
       if (p[k] !== undefined && (typeof p[k] !== 'number' || p[k] <= 0)) {
@@ -40,16 +43,19 @@ export const asrLfm3: NodeTypeDef = {
     const rawUrl = (ctx.params.url as string | undefined) ?? DEFAULT_URL;
     const url = rawUrl.replace(/\/+$/, '').replace(/\/asr-translate$/, '');
     const explicitInstruction = typeof ctx.params.instruction === 'string' ? ctx.params.instruction.trim() : '';
+    const rawTargetLang = String(ctx.params.targetLanguage ?? '').trim();
+    const rawSourceLang = String(ctx.params.sourceLanguage ?? '').trim();
     let instruction = DEFAULT_INSTRUCTION;
     if (explicitInstruction) {
       instruction = explicitInstruction;
-    } else if (ctx.params.targetLanguage !== undefined) {
-      const lang = String(ctx.params.targetLanguage ?? '').trim();
-      if (!lang || lang === '-' || lang === '—') {
-        instruction = 'Perform ASR. Respond in text.';
+    } else if (rawTargetLang && rawTargetLang !== '-' && rawTargetLang !== '—') {
+      if (rawSourceLang && rawSourceLang !== '-' && rawSourceLang !== '—') {
+        instruction = `Translate the following speech from ${rawSourceLang} into ${rawTargetLang} in text form. Respond in text.`;
       } else {
-        instruction = `Translate the following speech into ${lang} in text form. Respond in text.`;
+        instruction = `Translate the following speech into ${rawTargetLang} in text form. Respond in text.`;
       }
+    } else {
+      instruction = 'Perform ASR. Respond in text.';
     }
     const sampleRateHz = (ctx.params.sampleRateHz as number | undefined) ?? 16000;
     const flushSec = (ctx.params.flushSec as number | undefined) ?? 30;

@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo, Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { asrRealtime, asrLfm3, llmOmlx, postSse, postJsonBytes, payloadText } from '../src/index.ts';
@@ -673,3 +676,4 @@ describe('llm.omlx', () => {
     } finally { await srv.close(); }
   });
 });
+

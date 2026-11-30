@@ -421,7 +421,7 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
         body: JSON.stringify({}),
       });
       assert.equal(clearAll.status, 200);
-      assert.deepEqual(await clearAll.json(), { ok: true, cleared: ['omlx', 'asr', 'tts', 'omni', 'web'] });
+      assert.deepEqual(await clearAll.json(), { ok: true, cleared: ['omlx', 'asr', 'tts', 'omni', 'web', 'splash'] });
       assert.deepEqual((await (await fetch(`${baseUrl}/api/logs?name=asr`)).json()).lines, []);
       assert.deepEqual((await (await fetch(`${baseUrl}/api/logs?name=tts`)).json()).lines, []);
 
@@ -508,7 +508,7 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
     }
   });
 
-  test('GET /api/services/status reporta exatamente o status vivo dos 5 serviços com no-store', async () => {
+  test('GET /api/services/status reporta exatamente o status vivo dos serviços com no-store', async () => {
     const prevOmlx = process.env.FALADOR_OMLX_URL;
     const prevAsr = process.env.FALADOR_ASR_URL;
     const prevTts = process.env.FALADOR_TTS_URL;
@@ -550,7 +550,7 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
       assert.equal(resp.status, 200);
       assert.equal(resp.headers.get('cache-control'), 'no-store');
       const body = await resp.json();
-      assert.deepEqual(body.services, { web: true, omlx: true, asr: true, tts: false, omni: false });
+      assert.deepEqual(body.services, { web: true, omlx: true, asr: true, tts: false, omni: false, splash: false });
       assert.equal(asrHttpHits, 0, 'ASR status check deve usar TCP sem requisição HTTP (zero spam no log)');
       assert.equal(typeof body.ts, 'number');
     } finally {

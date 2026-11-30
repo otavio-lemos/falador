@@ -704,8 +704,8 @@ export const agentTools: NodeTypeDef = {
             };
             if (openAiTools.length > 0) {
               body.tools = openAiTools;
+              body.tool_choice = 'required';
             }
-
             let data: OpenAiChatResponse;
             try {
               data = await callChatCompletions(baseUrl, body, turnController.signal);

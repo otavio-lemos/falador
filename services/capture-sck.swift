@@ -13,6 +13,7 @@ import AppKit
 var appName = ""
 var rate = 16000
 var listOnly = false
+var healthOnly = false
 let args = CommandLine.arguments
 var pidExcludes = Set<Int32>()
 var nameExcludes = Set<String>()
@@ -29,6 +30,7 @@ while i < args.count {
         nameExcludes.insert(args[i].lowercased())
     }
     else if args[i] == "--list" { listOnly = true }
+    else if args[i] == "--health" { healthOnly = true }
     i += 1
 }
 
@@ -66,6 +68,18 @@ final class AudioOut: NSObject, SCStreamOutput {
             pcm.withUnsafeBufferPointer { out.write(Data(buffer: $0)) }
         }
     }
+}
+
+// --health: health check para monitoramento
+if healthOnly {
+    let status = ["status": "ok", "service": "capture-sck", "version": "1.0"]
+    if let data = try? JSONSerialization.data(withJSONObject: status),
+       let json = String(data: data, encoding: .utf8) {
+        print(json)
+    } else {
+        print("{\"status\":\"ok\",\"service\":\"capture-sck\"}")
+    }
+    exit(0)
 }
 
 // --list: lista todos os apps disponíveis no SCK (o filtro de apps de voz/mídia é feito no host)
@@ -114,12 +128,21 @@ for attempt in 1...30 {
         log("erro ao listar conteúdo: \(e.localizedDescription) — permissão de Gravação de Tela?")
         exit(3)
     }
-    guard let c = content, let display = c.displays.first else {
-        log("sem display/conteúdo disponível")
+    guard let c = content else {
+        log("sem conteúdo compartilhável disponível")
         exit(3)
     }
+    // Medido 2026-11-29 (macOS 27.2.1): após mudança de topologia de displays,
+    // SCShareableContent pode voltar displays=[] por um tempo mesmo com apps/windows ok.
+    // Tenta de novo em vez de morrer — em call real isso mataria a captura na hora.
+    if c.displays.isEmpty {
+        if attempt == 1 { log("displays vazios (topologia mudou?) — tentando novamente por 30 s…") }
+        Thread.sleep(forTimeInterval: 1.0)
+        continue
+    }
+    let display = c.displays.first!
     if appName.isEmpty {
-        // Nomes são resolvidos AQUI, no momento do filtro — pega processo que subiu depois do start().
+        // Resolve excludeNames AQUI, no momento do filtro — pega TODOS os processos vivos agora (inclui ffplay que nasceu depois do start)
         let excluded = c.applications.filter { app in
             if pidExcludes.contains(app.processID) { return true }
             let name = app.applicationName.lowercased()

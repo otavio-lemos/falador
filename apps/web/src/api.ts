@@ -89,6 +89,7 @@ export interface ServiceStatusMap {
   omlx: boolean;
   tts: boolean;
   omni: boolean;
+  splash: boolean;
 }
 export interface ServiceStatusResult {
   services: ServiceStatusMap;

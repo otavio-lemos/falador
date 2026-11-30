@@ -143,7 +143,7 @@ export function BuilderView({
                     ? { timeoutMs: 8000, maxResults: 5 }
                     : type === 'tool.crawler'
                       ? { maxPages: 5, maxDepth: 1, sameOriginOnly: true }
-                      : type === 'translate.llm'
+                      : type === 'translate.llm.omlx' || type === 'translate.llm.splash'
                         ? { model: 'LiquidAI--LFM3-1.7B-MLX-4bit', targetLanguage: 'Portuguese', enableThinking: false }
                         : type === 'human.approve'
                           ? { mode: 'non_readonly' }

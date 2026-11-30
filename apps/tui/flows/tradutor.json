@@ -1,14 +1,14 @@
 {
   "version": 1,
   "stopWhenSourcesDone": false,
-  "description": "Tradutor Universal — Captura SCK → Voxtral ASR streaming → translate.llm (LFM3-1.7B) → sink.captions (legenda na tela + TTS LFM3-Audio opcional). Qualquer idioma de entrada → português (ou outro via dropdown).",
+  "description": "Tradutor Universal - Captura SCK -> Voxtral ASR streaming -> translate.llm.omlx (LFM3-1.7B) -> sink.captions (legenda na tela + TTS LFM3-Audio). ATENCAO: TTS e mais lento que ASR; para tempo real use tradutor-omni.json (S2ST nativo LFM3-Audio ~15x realtime).",
   "nodes": [
     {
       "id": "capture1",
       "type": "capture.ffmpeg",
       "params": {
         "backend": "sck",
-        "input": "",
+        "input": "Google Chrome",
         "chunkMs": 80,
         "sampleRate": 16000,
         "ffmpegPath": "/opt/homebrew/bin/ffmpeg",
@@ -41,10 +41,11 @@
     },
     {
       "id": "translate1",
-      "type": "translate.llm",
+      "type": "translate.llm.omlx",
       "params": {
         "baseUrl": "http://127.0.0.1:8080",
         "model": "LiquidAI--LFM3-1.7B-MLX-4bit",
+        "sourceLanguage": "English",
         "targetLanguage": "Portuguese",
         "temperature": 0.1,
         "maxTokens": 256,
@@ -68,7 +69,7 @@
         "maxTextChars": 1400,
         "player": "/opt/homebrew/bin/ffplay",
         "playbackRate": 1.25,
-        "maxQueue": 2,
+        "maxQueue": 10,
         "model": "LiquidAI--LFM3-Audio-2B-MLX-8bit"
       }
     }

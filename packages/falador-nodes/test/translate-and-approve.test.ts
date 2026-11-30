@@ -1,4 +1,4 @@
-// Testes para translate.llm, human.approve (mode auto/manual) e asr.realtime.translate (targetLanguage)
+// Testes para translate.llm.omlx, human.approve (modes canônicos) e asr.realtime.translate (targetLanguage)
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -27,7 +27,7 @@ function reg() {
     .register(sinkCollect);
 }
 
-describe('translate.llm, human.approve e asr.realtime.translate', () => {
+describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
   test('entrevista: asr.out -> turn.detector -> agente.parcs valida e não força inglês', () => {
     const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../apps/tui/flows/entrevista.json', import.meta.url)), 'utf-8')) as FlowSpec;
     const bindings: Record<string, Record<string, unknown>> = {};
@@ -45,7 +45,7 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
     assert.ok(!/em INGLÊS/.test(String(asst.params?.system)));
   });
 
-  test('translate.llm desabilitado ("", "-" ou model="-") faz passthrough de parciais e finais sem HTTP', async () => {
+  test('translate.llm.omlx desabilitado ("", "-" ou model="-") faz passthrough de parciais e finais sem HTTP', async () => {
     for (const params of [
       { baseUrl: 'http://127.0.0.1:1', targetLanguage: '' },
       { baseUrl: 'http://127.0.0.1:1', targetLanguage: '-' },
@@ -58,7 +58,7 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
         nodes: [
           { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'hello world' } },
           { id: 'pp', type: 'pipe.parcs', params: {} },
-          { id: 'tr', type: 'translate.llm', params },
+          { id: 'tr', type: 'translate.llm.omlx', params },
           { id: 'snk', type: 'sink.collect' },
         ],
         edges: [
@@ -81,7 +81,7 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
     }
   });
 
-  test('translate.llm ativo chama omlx SSE com model, idioma no system e enable_thinking=false', async () => {
+  test('translate.llm.omlx ativo chama omlx SSE com model, idioma no system e enable_thinking=false', async () => {
     let seenBody: Record<string, unknown> | null = null;
     const srv = await new Promise<{ url: string; close(): Promise<void> }>((resolve) => {
       const s = http.createServer((req, res) => {
@@ -112,7 +112,7 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
         stopWhenSourcesDone: true,
         nodes: [
           { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'hello world' } },
-          { id: 'tr', type: 'translate.llm', params: { baseUrl: srv.url, model: 'Qwen/Qwen3-8B', targetLanguage: 'Portuguese' } },
+          { id: 'tr', type: 'translate.llm.omlx', params: { baseUrl: srv.url, model: 'Qwen/Qwen3-8B', sourceLanguage: 'English', targetLanguage: 'Portuguese', temperature: 0.1, maxTokens: 256, enableThinking: false } },
           { id: 'snk', type: 'sink.collect' },
         ],
         edges: [
@@ -130,7 +130,7 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
       const msgs = seenBody.messages as Array<{ role: string; content: string }>;
       assert.equal(msgs[0].role, 'system');
       assert.equal(msgs[0].content, 'Translate the following text into Portuguese. Respond in text.');
-      assert.equal(msgs[1].content, 'Translate into Portuguese:\nhello world-1');
+      assert.equal(msgs[1].content, 'Translate from English to Portuguese:\nhello world-1');
       assert.deepEqual(seenBody.stop, ['\n\n']);
 
       const payloads = collected.received.map((r) => r.payload as { text: string; final: boolean });
@@ -143,11 +143,11 @@ describe('translate.llm, human.approve e asr.realtime.translate', () => {
   });
 
   test('human.approve com mode="approve_all" emite direto sem chamar __gate; mode="ask_all" e "non_readonly" chamam __gate; rejeita "manual"/"auto"', async () => {
+    assert.equal(humanApprove.validateParams?.({ mode: 'ask_all' })?.length, 0);
+    assert.equal(humanApprove.validateParams?.({ mode: 'non_readonly' })?.length, 0);
+    assert.equal(humanApprove.validateParams?.({ mode: 'approve_all' })?.length, 0);
     assert.equal(humanApprove.validateParams?.({ mode: 'manual' })?.length, 1);
     assert.equal(humanApprove.validateParams?.({ mode: 'auto' })?.length, 1);
-    assert.deepEqual(humanApprove.validateParams?.({ mode: 'ask_all' }), []);
-    assert.deepEqual(humanApprove.validateParams?.({ mode: 'non_readonly' }), []);
-    assert.deepEqual(humanApprove.validateParams?.({ mode: 'approve_all' }), []);
 
     let autoGateCalls = 0;
     const autoCollected = { received: [] as Array<{ payload: unknown }> };

@@ -362,12 +362,12 @@ describe('sink.captions', () => {
         continue;
       }
       const params = sink.params;
-      assert.equal(params.outputMode, 'write', `${file}: default salvo é write (sem duplicar fala do Chrome)`);
+      const expectedOutputMode = 'write'; // 2026-11-27 pivô do dono: tradutores saem em só-texto (ADR-005/L30)
+      assert.equal(params.outputMode, expectedOutputMode, `${file}: default salvo é ${expectedOutputMode}`);
       assert.equal(params.language, 'Portuguese', file);
       assert.ok(params.voice === 'male' || params.voice === 'female', `${file}: voice deve ser male ou female`);
       assert.equal(params.playbackRate, 1.25, file);
       assert.match(String(params.ttsUrl), /^http:\/\/127\.0\.0\.1:809[12]$/, file);
-
       const dir = mkdtempSync(join(tmpdir(), `falador-flow-${file}-`));
       const fakePlayer = join(dir, 'play.sh');
       const playedPcm = join(dir, 'played.pcm');

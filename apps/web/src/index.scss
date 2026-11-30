@@ -126,8 +126,8 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .models-modal-name { @include type-style('body-compact-01'); color: $txt-1; font-weight: 600; flex-shrink: 0; }
 .models-modal-id { @include type-style('helper-text-01'); color: $txt-2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .models-modal-badge { @include type-style('label-01'); padding: 1px 6px; border-radius: 10px; flex-shrink: 0; }
-.models-modal-badge--live { background: #14432a; color: #22c55e; }
-.models-modal-badge--cache { background: #1e3a5f; color: #60a5fa; }
+.models-modal-badge--live { background: #14432a; color: var(--cds-support-success); }
+.models-modal-badge--cache { background: #1e3a5f; color: var(--cds-support-info); }
 
 // ---- builder: paleta + faixa do workflow + canvas ----
 .builder-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -154,7 +154,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   @include type-style('helper-text-01'); color: $txt-2;
 }
 .builder-status-top { display: flex; align-items: center; gap: $spacing-03; }
-.builder-status--err .builder-status-top { color: #ff8389; }
+.builder-status--err .builder-status-top { color: var(--cds-support-error); }
 .builder-status-state { color: $txt-1; font-weight: 600; }
 .builder-status-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .builder-output {
@@ -164,10 +164,10 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .builder-output-line {
   @include type-style('body-compact-01'); color: $txt-1;
   padding: $spacing-02 $spacing-03;
-  background: #1e1e1e; border-left: 3px solid #22c55e; border-radius: 2px;
+  background: $bg-app; border-left: 3px solid var(--cds-support-success); border-radius: 2px;
   white-space: pre-wrap; word-break: break-word;
 }
-.builder-output-line--partial { color: $txt-2; border-left-color: #525252; }
+.builder-output-line--partial { color: $txt-2; border-left-color: $txt-2; }
 
 .palette {
   width: 280px; flex-shrink: 0; background: $bg-panel;
@@ -195,7 +195,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .pal-teste-toggle { width: 100%; background: none; border: none; cursor: pointer; justify-content: space-between; color: $txt-1; }
 .pal-chips { display: flex; flex-wrap: wrap; gap: $spacing-02; }
 .pal-chip {
-  @include type-style('code-01'); background: #2a2a2a; color: #c6c6c6;
+  @include type-style('code-01'); background: $bg-card; color: $txt-2;
   padding: 2px 10px; border-radius: 12px; cursor: grab;
 }
 
@@ -207,7 +207,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .react-flow__controls-button:hover { background: #333; }
 .react-flow__minimap { border-radius: 4px; }
 .react-flow__edge-text { font-family: 'IBM Plex Sans', sans-serif; }
-.react-flow__handle { width: 9px; height: 9px; background: #525252; border: 2px solid $bg-app; }
+.react-flow__handle { width: 9px; height: 9px; background: $txt-2; border: 2px solid $bg-app; }
 .react-flow__handle:hover { background: $blue; }
 
 // ---- node card ----
@@ -217,21 +217,21 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   font-family: 'IBM Plex Sans', sans-serif;
   position: relative;
 }
-.fnode--selected { border: 2px solid #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
+.fnode--selected { border: 2px solid var(--cds-support-warning); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
 .fnode--off { opacity: 0.45; }
 .fnode-header {
   display: flex; align-items: center; justify-content: space-between;
   background: var(--accent); padding: 6px 12px; min-height: 28px;
   border-radius: 5px 5px 0 0;
 }
-.fnode-title-main { @include type-style('productive-heading-01'); color: #0d0d0d; font-weight: 700; line-height: 1.25; }
-.fnode-off-tag { font-size: 10px; font-weight: 700; color: #0d0d0d; background: rgba(0,0,0,0.18); padding: 1px 5px; border-radius: 3px; }
+.fnode-title-main { @include type-style('productive-heading-01'); color: $bg-app; font-weight: 700; line-height: 1.25; }
+.fnode-off-tag { font-size: 10px; font-weight: 700; color: $bg-app; background: rgba(0,0,0,0.18); padding: 1px 5px; border-radius: 3px; }
 .fnode-body { padding: $spacing-03 $spacing-04 $spacing-02; }
 .fnode-sub { @include type-style('helper-text-01'); color: $txt-2; }
 .fnode-type-id { @include type-style('code-01'); color: $txt-1; margin-top: 2px; opacity: 0.9; }
 .fnode-meta { display: flex; align-items: center; gap: $spacing-02; margin-top: $spacing-02; }
 .fnode-latency { @include type-style('helper-text-01'); color: $txt-2; }
-.fnode-io { @include type-style('helper-text-01'); color: #8d8d8d; }
+.fnode-io { @include type-style('helper-text-01'); color: $txt-2; }
 
 // seção dedicada de portas: cada handle alinhado na mesma linha que seu rótulo
 .fnode-ports {
@@ -288,12 +288,12 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .node-editor-fields { padding: $spacing-04; display: flex; flex-direction: column; gap: $spacing-05; max-height: 520px; overflow-y: auto; }
 .node-editor-empty { @include type-style('body-01'); color: $txt-2; margin: 0; }
 .node-editor-metrics { @include type-style('helper-text-01'); color: $txt-2; display: flex; flex-direction: column; gap: 2px; }
-.node-editor-log { @include type-style('code-01'); color: #c6c6c6; padding: 2px 0; border-bottom: 1px solid $border-1; }
+.node-editor-log { @include type-style('code-01'); color: $txt-2; padding: 2px 0; border-bottom: 1px solid $border-1; }
 .pe-field { display: flex; flex-direction: column; }
 .pe-field--app { flex-direction: row; align-items: flex-end; gap: $spacing-02; }
 .pe-field--app .cds--combo-box { flex: 1; }
 .pe-help { @include type-style('helper-text-01'); color: $txt-2; margin-top: $spacing-02; }
-.pe-warn { @include type-style('helper-text-01'); color: #f1c21b; margin-top: $spacing-02; }
+.pe-warn { @include type-style('helper-text-01'); color: var(--cds-support-warning); margin-top: $spacing-02; }
 
 // ---- tela de execução (layout executivo Carbon) ----
 .live2 { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: $bg-app; }
@@ -368,6 +368,49 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .live2-docs-btn {
   width: 100%;
   justify-content: space-between;
+}
+
+.prompt-falador-btn {
+  width: 100%;
+  justify-content: center;
+  min-width: 0;
+}
+
+.prompt-falador-modal {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-03;
+}
+
+.prompt-falador-ssh-row {
+  display: flex;
+  gap: $spacing-03;
+  flex-wrap: wrap;
+}
+
+.prompt-falador-extra-row {
+  display: flex;
+  gap: $spacing-03;
+  flex-wrap: wrap;
+}
+
+.prompt-falador-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-02;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.prompt-falador-item {
+  display: flex;
+  align-items: center;
+}
+
+.prompt-falador-options {
+  display: flex;
+  align-items: center;
+  gap: $spacing-02;
 }
 
 .docs-hover-list {
@@ -798,38 +841,38 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 }
 
 .live2-suggestion {
-  background: rgba(34, 197, 94, 0.06); border: 2px solid #22c55e; border-radius: 0;
+  background: rgba(34, 197, 94, 0.06); border: 2px solid var(--cds-support-success); border-radius: 0;
   padding: $spacing-05; min-height: 88px;
 }
-.live2-suggestion-text { @include type-style('productive-heading-04'); color: #4ade80; line-height: 1.5; }
-.live-cursor { display: inline-block; width: 3px; height: 1.1em; background: #4ade80; margin-left: 4px; vertical-align: text-bottom; animation: pulse 1s infinite; }
+.live2-suggestion-text { @include type-style('productive-heading-04'); color: var(--cds-support-success); line-height: 1.5; }
+.live-cursor { display: inline-block; width: 3px; height: 1.1em; background: var(--cds-support-success); margin-left: 4px; vertical-align: text-bottom; animation: pulse 1s infinite; }
 .live2-actions { display: flex; align-items: center; gap: $spacing-03; }
-.approve-btn { background: #16a34a !important; }
+.approve-btn { background: var(--cds-support-success) !important; }
 .approve-btn:hover { background: #15803d !important; }
 .live2-hint { @include type-style('helper-text-01'); color: $txt-2; margin: 0; }
 
 // cards de docs (agora no modal Docs)
 .ctx-doc { display: flex; gap: $spacing-03; align-items: flex-start; padding: $spacing-03; background: $bg-card; border: 1px solid $border-1; border-radius: 0; color: $txt-2; }
 .ctx-doc-name { @include type-style('body-01'); color: $txt-1; }
-.ctx-doc-sub { @include type-style('helper-text-01'); color: #6f6f6f; }
-.ctx-doc-sub--ok { color: #4ade80; display: flex; align-items: center; gap: 4px; }
+.ctx-doc-sub { @include type-style('helper-text-01'); color: $border-2; }
+.ctx-doc-sub--ok { color: var(--cds-support-success); display: flex; align-items: center; gap: 4px; }
 .ctx-doc-body { flex: 1; min-width: 0; }
 .ctx-points { margin: $spacing-02 0 0; padding-left: $spacing-04; @include type-style('helper-text-01'); color: $txt-2; display: flex; flex-direction: column; gap: 2px; }
-.ctx-doc-remove { background: none; border: none; color: #6f6f6f; cursor: pointer; padding: 2px; flex-shrink: 0; }
-.ctx-doc-remove:hover { color: #da1e28; }
+.ctx-doc-remove { background: none; border: none; color: $border-2; cursor: pointer; padding: 2px; flex-shrink: 0; }
+.ctx-doc-remove:hover { color: var(--cds-support-error); }
 .ctx-block { display: flex; flex-direction: column; gap: $spacing-02; }
 .ctx-block-title { @include type-style('productive-heading-01'); color: $txt-1; display: flex; align-items: center; gap: $spacing-02; }
-.ctx-block--warn .ctx-block-title { color: #f59e0b; }
+.ctx-block--warn .ctx-block-title { color: var(--cds-support-warning); }
 .ctx-text { @include type-style('body-01'); color: $txt-2; margin: 0; line-height: 1.5; }
 .ctx-chips { display: flex; flex-wrap: wrap; gap: $spacing-02; }
 .ctx-doc .ctx-chips { margin-top: $spacing-02; }
-.ctx-empty { @include type-style('helper-text-01'); color: #6f6f6f; font-style: italic; }
+.ctx-empty { @include type-style('helper-text-01'); color: $border-2; font-style: italic; }
 .ctx-mic { display: flex; gap: $spacing-03; align-items: center; border-top: 1px solid $border-1; padding-top: $spacing-04; color: $txt-2; }
 .ctx-mic-info { flex: 1; }
 .ctx-mic-name { @include type-style('helper-text-01'); color: $txt-1; margin-bottom: $spacing-02; }
 .ctx-level { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
-.ctx-level span { width: 4px; height: 6px; background: #393939; border-radius: 1px; }
-.ctx-level--on span { background: #22c55e; animation: bar 0.9s ease-in-out infinite; animation-delay: calc(var(--i) * 0.07s); }
+.ctx-level span { width: 4px; height: 6px; background: $border-1; border-radius: 1px; }
+.ctx-level--on span { background: var(--cds-support-success); animation: bar 0.9s ease-in-out infinite; animation-delay: calc(var(--i) * 0.07s); }
 @keyframes bar { 0%, 100% { height: 5px; } 50% { height: 17px; } }
 
 .app-toast { position: fixed; bottom: $spacing-05; right: $spacing-05; z-index: 100; }
@@ -857,12 +900,12 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   gap: $spacing-03;
   padding: $spacing-02 $spacing-03;
   background: $bg-card;
-  border-left: 3px solid #22d3ee;
+  border-left: 3px solid var(--cds-support-info);
   border-radius: 3px;
 }
 .chatbox-msg-role {
   @include type-style('label-01');
-  color: #22d3ee;
+  color: var(--cds-support-info);
   font-weight: 700;
   text-transform: uppercase;
   flex-shrink: 0;
@@ -1388,9 +1431,17 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   border-bottom: 1px solid $border-1;
 }
 .logs-block-title {
-  @include type-style('label-01');
-  color: $txt-1;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 14px;
+  border-radius: 2px;
+  color: white;
+  font-size: 0.6rem;
   font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .logs-block-path {
   @include type-style('code-01');
@@ -1437,8 +1488,8 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   min-height: 0;
   margin: 0;
   overflow: auto;
-  background: #0b0e13;
-  color: #c6d0dc;
+  background: $bg-app;
+  color: $txt-2;
   border-radius: 0;
   padding: $spacing-03;
   font-family: 'IBM Plex Mono', 'Menlo', monospace;
@@ -1456,8 +1507,8 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   max-height: 52vh;
   margin: 0;
   overflow: auto;
-  background: #0b0e13;
-  color: #c6d0dc;
+  background: $bg-app;
+  color: $txt-2;
   border-radius: 0;
   padding: $spacing-03;
   font-family: 'IBM Plex Mono', 'Menlo', monospace;
@@ -1538,8 +1589,8 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   overflow: auto;
   max-height: 80px;
   padding: $spacing-01;
-  background: #0b0e13;
-  color: #c6d0dc;
+  background: $bg-app;
+  color: $txt-2;
   font-family: 'IBM Plex Mono', 'Menlo', monospace;
   font-size: 11px;
   line-height: 1.45;
@@ -1560,7 +1611,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 
 .cmd-gate-card {
   background: rgba(249, 115, 22, 0.07);
-  border: 2px solid #f97316;
+  border: 2px solid var(--cds-support-warning);
   border-radius: 0;
   padding: $spacing-05;
   display: flex;
@@ -1568,14 +1619,14 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   gap: $spacing-04;
 }
 .cmd-gate-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: $spacing-03; }
-.cmd-gate-title { @include type-style('productive-heading-02'); color: #fdba74; display: flex; align-items: center; gap: $spacing-02; }
+.cmd-gate-title { @include type-style('productive-heading-02'); color: var(--cds-support-warning); display: flex; align-items: center; gap: $spacing-02; }
 .cmd-gate-badges { display: flex; align-items: center; gap: $spacing-02; flex-wrap: wrap; }
 .cmd-gate-reason { @include type-style('body-01'); color: $txt-2; margin: 0; }
 .cmd-gate-textarea textarea { font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important; font-size: 0.875rem; }
 
 .ctx-upload { display: flex; flex-direction: column; gap: $spacing-03; }
 .export-modal-desc { @include type-style('body-01'); color: $txt-2; margin-bottom: $spacing-04; }
-.export-modal-result { @include type-style('helper-text-01'); color: #4ade80; margin-top: $spacing-03; word-break: break-all; }
+.export-modal-result { @include type-style('helper-text-01'); color: var(--cds-support-success); margin-top: $spacing-03; word-break: break-all; }
 
 // ADR-008 — timeline compacta de passos do agente (LiveView)
 .agent-timeline {
@@ -1607,7 +1658,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .agent-step-num { @include type-style('label-01'); color: $txt-2; min-width: 56px; }
 .agent-step-tool {
   @include type-style('code-01');
-  color: #38bdf8;
+  color: var(--cds-support-info);
   font-weight: 600;
   flex: 1;
   min-width: 0;

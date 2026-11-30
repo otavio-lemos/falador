@@ -201,7 +201,7 @@ async function main() {
   // ASR sem sink.captions downstream ainda precisa aparecer na conversa web.
   // Se já houver sink no caminho, ele continua sendo a única fonte (sem duplicar STT).
   for (const n of flow.nodes ?? []) {
-    if ((n.type === 'asr.realtime' || n.type === 'asr.realtime.translate')
+    if (n.type === 'asr.realtime' || n.type === 'asr.realtime.translate'
       && !hasCaptionSinkDownstream(flow, n.id)
       && !(flow.bindings[n.id]?.__onCaption)) {
       flow.bindings[n.id] = {
@@ -239,7 +239,7 @@ async function main() {
         __onAudit: (ev) => audit(ev),
       };
     }
-    if ((n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools' || n.type === 'decision.llm') && !(flow.bindings[n.id]?.__onThought)) {
+    if ((n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'decision.llm') && !(flow.bindings[n.id]?.__onThought)) {
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __onThought: (ev) => {

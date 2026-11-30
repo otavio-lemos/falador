@@ -7,10 +7,22 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { TopBar } from './components/TopBar';
 import { BuilderView } from './views/BuilderView';
 import { LiveView } from './views/LiveView';
+import { PromptFaladorPopupPage } from './pages/PromptFaladorPopupPage';
 import { useRunner } from './useRunner';
-import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, type Catalog, type Flow, type ContextDoc, type ServiceStatusMap } from './api';
-import { isOmniModel } from './data';
+import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, fetchServiceStatus, type Catalog, type Flow, type ContextDoc, type ServiceStatusMap } from './api';
+import { isOmniModel, serviceOfNode } from './data';
 import { applyContext, inferOutputLanguage, isDecisionModel, resolveDefaultNodeId, sanitizeFlow } from './live-utils';
+
+// Serviços (nome:porta) que o workflow realmente usa — para subir/parar só o necessário.
+const flowServices = (f: Flow): string[] => {
+  const set = new Set<string>();
+  for (const n of f.nodes) {
+    if (n.enabled === false) continue;
+    set.add(serviceOfNode(n.type, n.params));
+  }
+  set.delete('web'); // o host web é a própria UI
+  return [...set];
+};
 
 type InputMode = 'apps' | 'mic' | 'chat';
 type OutputMode = 'write' | 'speak';
@@ -70,7 +82,18 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// Check for popup mode via query parameter OU pathname (/prompt-falador)
+const isPopup = typeof window !== 'undefined' && (
+  new URLSearchParams(window.location.search).get('popup') === 'prompt-falador' ||
+  window.location.pathname.replace(/\/+$/, '') === '/prompt-falador'
+);
+
 export function App() {
+  // Popup mode: render only the prompt-falador popup page
+  if (isPopup) {
+    return <PromptFaladorPopupPage />;
+  }
+
   const [view, setView] = useState<'builder' | 'live'>('live');
   const [theme, setTheme] = useState<'g100' | 'white'>(() => {
     try { return localStorage.getItem('falador.theme') === 'white' ? 'white' : 'g100'; } catch { return 'g100'; }
@@ -174,7 +197,7 @@ export function App() {
     };
     let changed = false;
     const nextNodes = liveFlow.nodes.map((n) => {
-      if (n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools' || n.type === 'goal.validator') {
+      if (n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'goal.validator') {
         const nextParams = { ...n.params };
         let nodeChanged = false;
         const resolvedModel = resolveOmlxId(n.params.model, chatModels, chatModels[0]);
@@ -329,6 +352,43 @@ export function App() {
   };
   const startWithContext = (f: Flow, name?: string) =>
     runner.start(applyContext(sanitizeFlow(f, models), contextDocs), name ?? currentFlow);
+
+  // Botão Iniciar: sobe SÓ os serviços do workflow (faladorctl) antes do run, sem rebuild.
+  const handleStart = (f: Flow) => {
+    const services = flowServices(f);
+    void fetch('/api/services/start', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ services }),
+    }).catch(() => {});
+    void (async () => {
+      // Espera os serviços do flow responderem antes do run: modelo de ASR leva até ~60 s p/ carregar
+      // e o :8090 aceita o WS mas engole o áudio em silêncio nesse meio-tempo (medido 2026-11-29:
+      // asr out=0 com 368 chunks entregues). Sem isso o primeiro Iniciar pós-boot parece "morto".
+      try {
+        const st = await fetchServiceStatus();
+        const want = services as (keyof ServiceStatusMap)[];
+        const down = want.filter((s) => st.services[s] !== true);
+        if (down.length > 0) {
+          setToast(`Subindo serviços (${down.join(', ')}) — aguardando ficarem prontos…`);
+          const deadline = Date.now() + 90_000;
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const st2 = await fetchServiceStatus().catch(() => null);
+            if (!st2 || want.every((s) => st2.services[s] === true)) break;
+          }
+        }
+      } catch { /* segue mesmo se o status falhar */ }
+      startWithContext(f);
+    })();
+  };
+
+  // Botão Parar: derruba os serviços do workflow + para o run.
+  const handleStop = () => {
+    const services = liveFlow ? flowServices(liveFlow) : [];
+    void fetch('/api/services/stop', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ services }),
+    }).catch(() => {});
+    runner.stop();
+  };
 
   const setModeAndSync = (next: InputMode, baseFlow = liveFlow, targetNodeId?: string) => {
     const defId = baseFlow ? resolveDefaultNodeId(baseFlow, 'capture.ffmpeg') : null;
@@ -680,7 +740,8 @@ export function App() {
               onToggleMicMute={onToggleInputMode}
               models={models} apps={apps}
               contextDocs={contextDocs} onUploadDoc={onUploadDoc} onRemoveDoc={onRemoveDoc}
-              onStart={startWithContext}
+              onStart={handleStart}
+              onStop={handleStop}
               flows={flows} currentFlow={currentFlow} onSwitchFlow={onSwitchLiveFlow}
               onUpdateStage={onUpdateStage} onRegenerate={onRegenerate}
               onServiceStatus={handleServiceStatus}

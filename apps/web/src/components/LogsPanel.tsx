@@ -6,7 +6,7 @@ import { Button, Dropdown, MultiSelect, Tab, TabList, TabPanel, TabPanels, Tabs,
 import { ChevronDown, ChevronUp, Close, Launch, TrashCan } from '@carbon/icons-react';
 import type { AuditEvent, Thought, Execution, Gate } from '../useRunner';
 import { clearLogs, fetchLogs, fetchServiceStatus, type ServiceStatusMap } from '../api';
-import { accentOf, serviceOfNode, shortNodeName } from '../data';
+import { accentOf, serviceColor, serviceOfNode, shortNodeName } from '../data';
 import { AuditPanel } from '../components/AuditPanel';
 import { TerminalPanel } from './TerminalPanel';
 import type { PopoutPanel } from '../popout';
@@ -41,7 +41,7 @@ const BASE_SERVICES: BaseServiceConfig[] = [
       { color: '#22d3ee', label: 'Input' },
       { color: '#f59e0b', label: 'Approval' },
       { color: '#f97316', label: 'Command / RAG / MCP' },
-      { color: '#22c55e', label: 'Output' },
+      { color: '#ec4899', label: 'Output' },
     ],
   },
   {
@@ -81,6 +81,16 @@ const BASE_SERVICES: BaseServiceConfig[] = [
     fallbackColors: [
       { color: '#3b82f6', label: 'Speech Translation' },
       { color: '#d946ef', label: 'TTS' },
+    ],
+  },
+  {
+    id: 'splash',
+    port: 8000,
+    displayName: 'SPLASH',
+    fallbackLabel: 'LLM · Translate (GGUF)',
+    fallbackColors: [
+      { color: '#6366f1', label: 'LLM (Splash)' },
+      { color: '#3b82f6', label: 'Translate (Splash)' },
     ],
   },
 ];
@@ -356,17 +366,18 @@ export function LogsPanel({
           prev.asr === res.services.asr &&
           prev.omlx === res.services.omlx &&
           prev.tts === res.services.tts &&
-          prev.omni === res.services.omni
+          prev.omni === res.services.omni &&
+          prev.splash === res.services.splash
             ? prev
             : res.services,
         );
         onServiceStatusRef.current?.(res.services);
       } catch {
-        if (alive) {
-          const down: ServiceStatusMap = { web: false, asr: false, omlx: false, tts: false, omni: false };
-          setServiceStatus((prev) =>
-            prev && !prev.web && !prev.asr && !prev.omlx && !prev.tts && !prev.omni ? prev : down,
-          );
+          if (alive) {
+            const down: ServiceStatusMap = { web: false, asr: false, omlx: false, tts: false, omni: false, splash: false };
+            setServiceStatus((prev) =>
+              prev && !prev.web && !prev.asr && !prev.omlx && !prev.tts && !prev.omni && !prev.splash ? prev : down,
+            );
           onServiceStatusRef.current?.(down);
         }
       } finally {
@@ -603,7 +614,7 @@ export function LogsPanel({
             return (
               <div key={svc} className="logs-block">
                 <div className="logs-block-head">
-                  <span className="logs-block-title">{meta?.label ?? svc}</span>
+                  <span className="logs-block-title" style={{ background: serviceColor(svc) }}>{meta?.label ?? svc}</span>
                   <span
                     className={`logs-status-tag ${up ? 'logs-status-tag--ok' : 'logs-status-tag--nok'}`}
                     title={`${meta?.label ?? svc} — ${up ? 'OK (Rodando)' : 'NOK (Parado)'}`}

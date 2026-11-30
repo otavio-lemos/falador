@@ -84,9 +84,9 @@ Maiores saltos por arquivo (nós): `sinks.ts` 53,13% → **97,32%**; `capture-ff
 |---|---|
 | `nodes.test.ts` | N1–N11: LLM SSE, TTS, ASR realtime, captura, sinks, gate, decisão (incl. d1 ao vivo quando há serviço) |
 | `streaming.test.ts` | S1–S9: anti-drift, `maxPendingMs`, barge-in debounce, `turn.detector`, `trace` monotônica |
-| `translate-and-approve.test.ts` | `translate.llm`, `human.approve` auto/manual, `asr.lfm3` por idioma |
+| `translate-and-approve.test.ts` | `translate.llm.omnx`, `human.approve` (modes canônicos A/B/C), `asr.realtime.translate` por idioma |
 | `asr-and-llm-paths.test.ts` | Caminhos de erro/reconexão do ASR e do `llm.omlx` (SSE quebrado, abort, histórico) |
-| `decision-turn-translate.test.ts` | `decision.llm` (chat e systemone), `turn.detector`, `translate.llm`, `asr.lfm3` |
+| `decision-turn-translate.test.ts` | `decision.llm` (chat e systemone), `turn.detector`, `translate.llm.omnx`, `asr.realtime.translate` |
 | `sinks-and-capture.test.ts` | `sink.captions` com stdout mockado, `sink.playback` com player inofensivo, backends de captura |
 | `rag-exec.test.ts` | RAG BM25 + `exec.command` com validador anti-injeção e denylist |
 | `agent-tools.test.ts` / `workflow-agent.test.ts` | Loop de `tool_calls`, gate fail-closed, limites de passo, `tool.workflow` |

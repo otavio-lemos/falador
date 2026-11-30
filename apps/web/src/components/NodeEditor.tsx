@@ -37,7 +37,7 @@ function modelsForNode(nodeType: string, models: { omlx: string[]; cache: string
   }
   if (nodeType === 'decision.llm') return [...models.omlx.filter((m) => isDecisionModel(m, mType(m))), ...models.omlx.filter((m) => isTextModel(m, mType(m)))];
   if (nodeType === 'turn.detector') return models.omlx.filter((m) => isDecisionModel(m, mType(m)));
-  if (nodeType === 'llm.omlx' || nodeType === 'translate.llm' || nodeType === 'agent.tools' || nodeType === 'goal.validator') {
+  if (nodeType === 'llm.omlx' || nodeType === 'translate.llm.omlx' || nodeType === 'translate.llm.splash' || nodeType === 'agent.tools' || nodeType === 'goal.validator') {
     return models.omlx.filter((m) => isTextModel(m, mType(m)));
   }
   return all;
