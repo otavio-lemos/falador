@@ -23,6 +23,7 @@ export const outSpeech: NodeTypeDef = {
     'voice',
     'targetLanguage',
     'playbackRate',
+    'ttsSpeed',
     'ttsUrl',
     'sampleRateHz',
     'timeoutMs',
@@ -43,8 +44,8 @@ export const outSpeech: NodeTypeDef = {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
       }
     }
-    for (const k of ['sampleRateHz', 'timeoutMs', 'maxTextChars', 'playbackRate'] as const) {
-      if (p[k] !== undefined && (typeof p[k] !== 'number' || p[k] <= 0)) {
+    for (const k of ['sampleRateHz', 'timeoutMs', 'maxTextChars', 'playbackRate', 'ttsSpeed'] as const) {
+      if (p[k] !== undefined && (typeof p[k] !== 'number' || Number.isNaN(p[k]) || p[k] <= 0)) {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser número > 0` });
       }
     }
@@ -55,6 +56,7 @@ export const outSpeech: NodeTypeDef = {
   },
   create: (ctx: NodeCtx): NodeRuntime => {
     const rawModel = typeof ctx.params.model === 'string' ? ctx.params.model.trim() : undefined;
+    const isKokoro = Boolean(rawModel && /kokoro/i.test(rawModel));
     const isOmni = Boolean(rawModel && /lfm.*omni/i.test(rawModel));
     const isLfmAudio = Boolean(rawModel && /lfm.*audio/i.test(rawModel));
     const rawParamUrl = typeof ctx.params.ttsUrl === 'string' ? ctx.params.ttsUrl.trim() : '';
@@ -75,8 +77,9 @@ export const outSpeech: NodeTypeDef = {
     const maxTextChars = (ctx.params.maxTextChars as number | undefined) ?? 1400;
     const defaultPlayer = fileURLToPath(new URL('../../../services/play-pcm', import.meta.url));
     const player = (ctx.params.player as string | undefined) ?? defaultPlayer;
-    const playbackRate = (ctx.params.playbackRate as number | undefined) ?? 1.25;
-    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 16;
+    const ttsSpeed = (ctx.params.ttsSpeed as number | undefined) ?? (isKokoro ? 1.25 : 1.0);
+    const playbackRate = (ctx.params.playbackRate as number | undefined) ?? (isKokoro ? 1.0 : 1.25);
+    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 4;
     const onCaption = ctx.bindings.__onCaption as
       | ((c: { text: string; final: boolean; trace?: unknown }) => void)
       | undefined;
@@ -90,7 +93,17 @@ export const outSpeech: NodeTypeDef = {
     let stopped = false;
     let generation = 0;
     let clearGen = -1;
-    let activeCtrl: AbortController | null = null;
+    const activeCtrls = new Set<AbortController>();
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    function abortAllFetches(): void {
+      for (const c of activeCtrls) c.abort();
+      activeCtrls.clear();
+      if (activeReader) {
+        const r = activeReader;
+        activeReader = null;
+        void r.cancel().catch(() => {});
+      }
+    }
     let activeChild: ChildProcess | null = null;
     let activeChildSr = 0;
     let activeChildExit: Promise<void> = Promise.resolve();
@@ -106,8 +119,7 @@ export const outSpeech: NodeTypeDef = {
         clearGen = generation;
         generation += 1;
         spokenWords = [];
-        activeCtrl?.abort();
-        activeCtrl = null;
+        abortAllFetches();
         if (activeChild) {
           try { activeChild.kill('SIGKILL'); } catch { /* ignore */ }
           activeChild = null;
@@ -121,7 +133,7 @@ export const outSpeech: NodeTypeDef = {
       const clean = text.replace(/\s+/g, ' ').trim();
       const truncated = clean.length > maxTextChars ? clean.slice(0, maxTextChars) + '…' : clean;
       const ctrl = new AbortController();
-      if (!activeCtrl) activeCtrl = ctrl;
+      activeCtrls.add(ctrl);
       const onAbort = () => ctrl.abort();
       ctx.signal.addEventListener('abort', onAbort, { once: true });
 
@@ -133,6 +145,7 @@ export const outSpeech: NodeTypeDef = {
           language,
           voice,
           sample_rate: sampleRateHz,
+          speed: ttsSpeed,
           ...(rawModel && rawModel !== '-' && rawModel !== '—' ? { model: rawModel } : {}),
         }),
         signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(timeoutMs)]),
@@ -155,7 +168,7 @@ export const outSpeech: NodeTypeDef = {
         })
         .finally(() => {
           ctx.signal.removeEventListener('abort', onAbort);
-          if (activeCtrl === ctrl) activeCtrl = null;
+          activeCtrls.delete(ctrl);
         });
     }
 
@@ -208,6 +221,7 @@ export const outSpeech: NodeTypeDef = {
         }
         const p = activeChild;
         const reader = res.body!.getReader();
+        activeReader = reader;
         try {
           while (true) {
             if (item.gen !== generation || ctx.signal.aborted || isAudioMuted?.() === true) {
@@ -233,6 +247,9 @@ export const outSpeech: NodeTypeDef = {
             }
           }
         } catch { /* stream abortado */ }
+        finally {
+          if (activeReader === reader) activeReader = null;
+        }
 
         if (item.gen === generation && bytes > 0) {
           const audioMs = Math.round((bytes / (2 * sr * playbackRate)) * 1000);
@@ -346,6 +363,23 @@ export const outSpeech: NodeTypeDef = {
           if (matched / Math.max(words.length, prev.words.length) >= 0.5) return true;
         }
       }
+      if (words.length >= 3) {
+        const recentWindow = recentClauses.filter((c) => now - c.ts <= 15_000).slice(-6);
+        if (recentWindow.length > 0) {
+          const combinedWords: string[] = [];
+          for (const c of recentWindow) combinedWords.push(...c.words);
+          let j = 0;
+          let matched = 0;
+          for (const w of words) {
+            const idx = combinedWords.indexOf(w, j);
+            if (idx >= 0) {
+              matched += 1;
+              j = idx + 1;
+            }
+          }
+          if (matched / words.length >= 0.65) return true;
+        }
+      }
       return false;
     }
 
@@ -395,8 +429,38 @@ export const outSpeech: NodeTypeDef = {
       }
 
       // No final do turno ativo, nunca tratar revisão total como turno novo:
-      // usa diferença de contagem de palavras para não repetir o que já foi falado.
+      // tenta âncora de 2 palavras ou subsequência ordenada antes do corte por contagem.
       if (isFinal) {
+        if (spokenWords.length >= 3) {
+          const tail2 = spokenWords.slice(-2).map(normWord);
+          for (let i = words.length - 2; i >= 0; i -= 1) {
+            if (normWord(words[i]) === tail2[0] && normWord(words[i + 1]) === tail2[1]) {
+              return words.slice(i + 2);
+            }
+          }
+        }
+        const m = spokenWords.length;
+        const n = words.length;
+        const normSpoken = spokenWords.map(normWord);
+        const normIncoming = words.map(normWord);
+        const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+        for (let r = 1; r <= m; r += 1) {
+          for (let c = 1; c <= n; c += 1) {
+            if (normSpoken[r - 1] === normIncoming[c - 1]) {
+              dp[r][c] = dp[r - 1][c - 1] + 1;
+            } else {
+              dp[r][c] = dp[r - 1][c] >= dp[r][c - 1] ? dp[r - 1][c] : dp[r][c - 1];
+            }
+          }
+        }
+        const best = dp[m][n];
+        if (best / m >= 0.5) {
+          for (let c = 1; c <= n; c += 1) {
+            if (dp[m][c] === best) {
+              return words.slice(c);
+            }
+          }
+        }
         return words.slice(spokenWords.length);
       }
 
@@ -505,6 +569,7 @@ export const outSpeech: NodeTypeDef = {
         speakQueue.length = 0;
         pending = 0;
         await speakPump.catch(() => {});
+        abortAllFetches();
         if (activeChild) {
           const p = activeChild;
           const exitP = activeChildExit;
@@ -523,8 +588,7 @@ export const outSpeech: NodeTypeDef = {
           generation += 1;
           spokenWords = [];
           recentClauses.length = 0;
-          activeCtrl?.abort();
-          activeCtrl = null;
+          abortAllFetches();
           if (activeChild) {
             try { activeChild.kill('SIGKILL'); } catch { /* ignore */ }
             activeChild = null;

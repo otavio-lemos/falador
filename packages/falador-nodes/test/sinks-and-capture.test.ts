@@ -75,11 +75,14 @@ describe('out.speech', () => {
     assert.ok(outSpeech.validateParams!({ voice: 123 }).some((e) => e.path === 'params.voice'));
     assert.ok(outSpeech.validateParams!({ playbackRate: 0 }).some((e) => e.path === 'params.playbackRate'));
     assert.ok(outSpeech.validateParams!({ playbackRate: -1 }).some((e) => e.path === 'params.playbackRate'));
+    assert.ok(outSpeech.validateParams!({ ttsSpeed: 0 }).some((e) => e.path === 'params.ttsSpeed'));
+    assert.ok(outSpeech.validateParams!({ ttsSpeed: -1 }).some((e) => e.path === 'params.ttsSpeed'));
     assert.equal(
       outSpeech.validateParams!({
         model: 'LiquidAI--LFM3-Audio-2B-MLX-8bit',
         voice: 'female',
         playbackRate: 1.25,
+        ttsSpeed: 1.1,
       }).length,
       0,
     );
@@ -176,7 +179,7 @@ describe('out.speech', () => {
 
     assert.deepEqual(paths, ['/tts-stream']);
     assert.equal(ttsBodies.length, 1);
-    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000 });
+    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000, speed: 1 });
     assert.equal(readFileSync(playedPcm).length, 4800);
     const args = readFileSync(playedArgs, 'utf-8').trim().split('\n');
     assert.ok(args.join(' ').includes('atempo=1.25'));
@@ -225,7 +228,7 @@ describe('out.speech', () => {
 
     assert.deepEqual(paths, ['/tts-stream']);
     assert.equal(ttsBodies.length, 1);
-    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000 });
+    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000, speed: 1 });
     assert.equal(readFileSync(playedPcm).length, 4800);
     const args = readFileSync(playedArgs, 'utf-8').trim().split('\n');
     assert.ok(args.join(' ').includes('atempo=1.25'));
@@ -274,7 +277,7 @@ describe('out.speech', () => {
 
     assert.deepEqual(paths, ['/tts-stream']);
     assert.equal(ttsBodies.length, 1);
-    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000 });
+    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000, speed: 1 });
     assert.equal(readFileSync(playedPcm).length, 4800);
     const args = readFileSync(playedArgs, 'utf-8').trim().split('\n');
     assert.ok(args.join(' ').includes('atempo=1.25'));
@@ -323,7 +326,7 @@ describe('out.speech', () => {
 
     assert.deepEqual(paths, ['/tts-stream']);
     assert.equal(ttsBodies.length, 1);
-    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000 });
+    assert.deepEqual(ttsBodies[0], { text: 'Hello world from falador', language: 'English', voice: 'male', sample_rate: 24000, speed: 1 });
     assert.equal(readFileSync(playedPcm).length, 4800);
     const args = readFileSync(playedArgs, 'utf-8').trim().split('\n');
     assert.ok(args.join(' ').includes('atempo=1.25'));
@@ -1019,6 +1022,225 @@ describe('out.speech — verificação estrita do modelo carregado', () => {
       await assert.rejects(() => node.start(), /sem fallback/i);
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+});
+
+describe('out.speech — P0/P1 ttsSpeed, activeCtrls, alignNewWords final e dedup recente', () => {
+  test('envia speed: 1.25 e playbackRate: 1.0 por padrão para Kokoro e respeita ttsSpeed explícito', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-speed-'));
+    const fakePlayer = join(dir, 'play.sh');
+    const playedArgs = join(dir, 'args.txt');
+    writeFileSync(fakePlayer, `#!/bin/sh\nprintf '%s\\n' "$@" > "${playedArgs}"\ncat > /dev/null\nexit 0\n`, { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const ttsBodies: Array<Record<string, unknown>> = [];
+    const srv = createServer((req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ model: 'mlx-community/Kokoro-82M-bf16', ready: true }));
+        return;
+      }
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsBodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    try {
+      const ctx1 = makeCtx({
+        model: 'mlx-community/Kokoro-82M-bf16',
+        ttsUrl: `http://127.0.0.1:${port}`,
+        player: fakePlayer,
+      });
+      const n1 = outSpeech.create(ctx1) as NodeRuntime;
+      await n1.start();
+      await n1.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'Testing Kokoro default speed.', final: true } } as any);
+      await n1.stop('done');
+
+      assert.equal(ttsBodies.length, 1);
+      assert.equal(ttsBodies[0].speed, 1.25);
+      const args1 = readFileSync(playedArgs, 'utf-8');
+      assert.equal(args1.includes('atempo='), false, 'playbackRate default para Kokoro deve ser 1.0 (sem atempo)');
+
+      const ctx2 = makeCtx({
+        model: 'mlx-community/Kokoro-82M-bf16',
+        ttsUrl: `http://127.0.0.1:${port}`,
+        player: fakePlayer,
+        ttsSpeed: 1.4,
+      });
+      const n2 = outSpeech.create(ctx2) as NodeRuntime;
+      await n2.start();
+      await n2.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'Testing explicit ttsSpeed.', final: true } } as any);
+      await n2.stop('done');
+
+      assert.equal(ttsBodies.length, 2);
+      assert.equal(ttsBodies[1].speed, 1.4);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('alignNewWords no final após revisão de prefixo alinha por âncora de 2 palavras ou subsequência sem repetir trecho já falado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-align-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const ttsTexts: string[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsTexts.push(JSON.parse(body).text);
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    try {
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const node = outSpeech.create(ctx) as NodeRuntime;
+      await node.start();
+
+      // 1) Parcial estabilizada em committed: fala "We saw the fast fox,"
+      await node.onInput('in_stream', {
+        seq: 1,
+        ts: 1,
+        payload: {
+          text: 'We saw the fast fox, jumping',
+          committed: 'We saw the fast fox,',
+          final: false,
+        },
+      } as any);
+      await waitFor(() => ttsTexts.length >= 1, 2000);
+
+      // 2) No final, todo o prefixo foi revisado (LCP=0, âncora de 3 palavras falha porque "fast" mudou para "quick" e "brown" entrou),
+      // mas âncora de 2 palavras ("fast fox" falha, então subsequência ordenada "We saw the ... fox" casa >=50%) -> só deve falar o resto!
+      await node.onInput('in_stream', {
+        seq: 2,
+        ts: 2,
+        payload: {
+          text: 'Well, we saw the quick brown fox jumping over the lazy dog.',
+          final: true,
+        },
+      } as any);
+      await waitFor(() => ttsTexts.length >= 2, 2000);
+      await node.stop('done');
+
+      assert.deepEqual(ttsTexts, [
+        'We saw the fast fox,',
+        'jumping over the lazy dog.',
+      ]);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('isDuplicateRecentClause deduplica cláusula coberta (>=65%) pela concatenação das últimas cláusulas recentes (<=15s)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-concat-dedup-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const ttsTexts: string[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsTexts.push(JSON.parse(body).text);
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    try {
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const node = outSpeech.create(ctx) as NodeRuntime;
+      await node.start();
+
+      await node.onInput('in_txt', {
+        seq: 1,
+        ts: 1,
+        payload: { text: 'First we analyze the audio.', final: true },
+      } as any);
+      await node.onInput('in_txt', {
+        seq: 2,
+        ts: 2,
+        payload: { text: 'Then we translate it cleanly.', final: true },
+      } as any);
+      await waitFor(() => ttsTexts.length >= 2, 2000);
+
+      // Re-emissão combinada (cada cláusula isolada tinha <50% de match com uma única anterior, mas >=65% na concatenação)
+      await node.onInput('in_txt', {
+        seq: 3,
+        ts: 3,
+        payload: { text: 'First we analyze the audio and then we translate it cleanly.', final: true },
+      } as any);
+      await delay(80);
+      await node.stop('done');
+
+      assert.deepEqual(ttsTexts, [
+        'First we analyze the audio.',
+        'Then we translate it cleanly.',
+      ]);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('interrupt aborta tanto fetch em curso quanto fetch prefetched (activeCtrls)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-abort-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    let reqCount = 0;
+    let abortedCount = 0;
+    const srv = createServer((req, res) => {
+      reqCount += 1;
+      res.on('close', () => {
+        if (!res.writableEnded) abortedCount += 1;
+      });
+      if (reqCount === 1) {
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.write(Buffer.alloc(2400, 1));
+      }
+      // 2a requisição (prefetch) fica pendente até ser abortada
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    try {
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const node = outSpeech.create(ctx) as NodeRuntime;
+      await node.start();
+      await Promise.all([
+        node.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'First clause.', final: true } } as any),
+        node.onInput('in_txt', { seq: 2, ts: 2, payload: { text: 'Second prefetched clause.', final: true } } as any),
+      ]);
+      await waitFor(() => reqCount >= 2, 2000);
+
+      node.onControl?.({ kind: 'interrupt', scope: 'node', reason: 'barge_in' } as any);
+      await waitFor(() => abortedCount >= 2, 2000);
+      assert.ok(abortedCount >= 2, `esperado >= 2 aborts, recebido ${abortedCount}`);
+      await node.stop('done');
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

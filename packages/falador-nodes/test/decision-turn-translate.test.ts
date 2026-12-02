@@ -8,7 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decisionLlm, turnDetector, translateLlm } from '../src/index.ts';
-import { computeAgreement } from '../src/translate-llm.ts';
+import { computeAgreement, stripNgramLoop } from '../src/translate-llm.ts';
 import type { NodeCtx, NodeRuntime } from '../../falador-graph/src/index.ts';
 
 type AnyCtx = NodeCtx & {
@@ -202,7 +202,9 @@ describe('turn.detector', () => {
 
   test('systemone: incomplete arma wait, complete faz flush imediato; falha de rede não derruba', async () => {
     let call = 0;
-    const srv = await httpServer((_req, _body, res) => {
+    const bodies: any[] = [];
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
       call++;
       if (call === 1) {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -221,6 +223,7 @@ describe('turn.detector', () => {
 
       // 1) incomplete -> espera timeout
       await node.onInput('in', { seq: 1, ts: 1, payload: { text: 'eu estava dizendo', final: true } } as any);
+      assert.equal(bodies[0].model, 'LiquidAI--d1-2B-MLX-4bit');
       await waitFor(() => ctx._emitted.some((e) => (e.payload as any).final === true), 2000);
       assert.ok((ctx._counters['turn.detector.timeoutFlush'] ?? 0) >= 1);
 
@@ -442,7 +445,7 @@ describe('translate.llm', () => {
     } finally { await srv.close(); }
   });
 
-  test('hy-mt: usa prompt direto sem system e sampling top_p=0.6, top_k=20, repetition_penalty=1.05', async () => {
+  test('hy-mt: usa prompt direto sem system; temperature=0 omite top_p/top_k e mantém repetition_penalty=1.05', async () => {
     const bodies: any[] = [];
     const srv = await httpServer((_req, body, res) => {
       bodies.push(JSON.parse(body));
@@ -452,6 +455,7 @@ describe('translate.llm', () => {
       res.end();
     });
     try {
+      // temperature default (0): omite top_p e top_k
       const ctx = makeCtx({ baseUrl: srv.url, model: 'mlx-community/Hy-MT2-1.8B-8bit', sourceLanguage: '', targetLanguage: 'Portuguese' });
       const node = translateLlm.create(ctx) as NodeRuntime;
       await node.start();
@@ -460,9 +464,125 @@ describe('translate.llm', () => {
       assert.equal(bodies[0].messages.length, 1);
       assert.equal(bodies[0].messages[0].role, 'user');
       assert.equal(bodies[0].messages[0].content, 'Translate the following text into Portuguese. Note that you should only output the translated result without any additional explanation:\n\nHello world');
-      assert.equal(bodies[0].top_p, 0.6);
-      assert.equal(bodies[0].top_k, 20);
+      assert.equal(bodies[0].top_p, undefined);
+      assert.equal(bodies[0].top_k, undefined);
       assert.equal(bodies[0].repetition_penalty, 1.05);
+      await node.stop('done');
+
+      // temperature != 0: inclui top_p=0.6 e top_k=20
+      const ctx2 = makeCtx({ baseUrl: srv.url, model: 'mlx-community/Hy-MT3-1.8B-MLX-4bit', sourceLanguage: '', targetLanguage: 'Portuguese', temperature: 0.3 });
+      const node2 = translateLlm.create(ctx2) as NodeRuntime;
+      await node2.start();
+      await node2.onInput('in_txt', { seq: 2, ts: 2, payload: 'Hello world' } as any);
+      await waitFor(() => ctx2._emitted.some((e) => e.port === 'out_txt'), 3000);
+      assert.equal(bodies[1].top_p, 0.6);
+      assert.equal(bodies[1].top_k, 20);
+      assert.equal(bodies[1].repetition_penalty, 1.05);
+      await node2.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('DEFAULT_MODEL é Hy-MT3-1.8B-MLX-4bit quando model é omitido', async () => {
+    const bodies: any[] = [];
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"Olá"}}]}\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, targetLanguage: 'Portuguese' });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      await node.onInput('in_txt', { seq: 1, ts: 1, payload: 'Hello' } as any);
+      await waitFor(() => ctx._emitted.some((e) => e.port === 'out_txt'), 3000);
+      assert.equal(bodies[0].model, 'Hy-MT3-1.8B-MLX-4bit');
+      await node.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('stripNgramLoop normaliza pontuação antes de comparar n-gramas', () => {
+    assert.equal(
+      stripNgramLoop('eu acho que, eu acho que! eu acho que.'),
+      'eu acho que,',
+    );
+    assert.equal(
+      stripNgramLoop('Prefixo bom. Repete isto aqui, repete isto aqui; repete isto aqui!'),
+      'Prefixo bom. Repete isto aqui,',
+    );
+    assert.equal(
+      stripNgramLoop('Frase normal sem nenhum loop repetido aqui.'),
+      'Frase normal sem nenhum loop repetido aqui.',
+    );
+  });
+
+  test('in_stream: janela longa (>=28 palavras) fatia na última cláusula após >=10 palavras ou na palavra 20', async () => {
+    const bodies: any[] = [];
+    const srv = await httpServer((_req, body, res) => {
+      const parsed = JSON.parse(body);
+      bodies.push(parsed);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'traduzido' } }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+    try {
+      // Caso 1: com vírgula após >=10 palavras
+      const ctx1 = makeCtx({ baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', waitK: 3, minIntervalMs: 0 });
+      const node1 = translateLlm.create(ctx1) as NodeRuntime;
+      await node1.start();
+      const withComma =
+        'one two three four five six seven eight nine ten eleven twelve, thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight';
+      await node1.onInput('in_stream', { seq: 1, ts: 1, payload: { text: withComma, final: false } } as any);
+      await waitFor(() => ctx1._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true), 2000);
+      assert.ok(bodies.some((b) => String(b.messages.at(-1).content).endsWith('ten eleven twelve,')));
+      await node1.stop('done');
+
+      // Caso 2: sem pontuação -> fatia na palavra 20
+      bodies.length = 0;
+      const ctx2 = makeCtx({ baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', waitK: 3, minIntervalMs: 0 });
+      const node2 = translateLlm.create(ctx2) as NodeRuntime;
+      await node2.start();
+      const words29 = Array.from({ length: 29 }, (_, idx) => `w${idx + 1}`).join(' ');
+      await node2.onInput('in_stream', { seq: 1, ts: 1, payload: { text: words29, final: false } } as any);
+      await waitFor(() => ctx2._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true), 2000);
+      assert.ok(bodies.some((b) => String(b.messages.at(-1).content).endsWith('w19 w20')));
+      await node2.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('in_stream: final igual ao parcial em voo aguarda inFlightPromise e reutiliza sem segunda chamada; parcial limita max_tokens a 160', async () => {
+    const bodies: any[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"tradução em voo"}}]}\n\n');
+      releaseFirst = () => {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      };
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', waitK: 3, maxTokens: 256 });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+
+      const longSrc = Array.from({ length: 25 }, (_, i) => `word${i}abcdef`).join(' '); // >200 chars -> dynamicMaxTokens > 160
+      await node.onInput('in_stream', { seq: 1, ts: 1, payload: { text: longSrc, final: false } } as any);
+      await waitFor(() => releaseFirst !== null, 2000);
+      assert.equal(bodies.length, 1);
+      assert.equal(bodies[0].max_tokens, 160);
+
+      // Chega final com o mesmo texto enquanto a parcial ainda está em voo
+      const finalPromise = node.onInput('in_stream', { seq: 2, ts: 2, payload: { text: longSrc, final: true } } as any);
+      await delay(20);
+      releaseFirst!();
+      await finalPromise;
+
+      assert.equal(bodies.length, 1, 'deveria aguardar e reutilizar a chamada em voo sem abrir segunda requisição');
+      assert.ok(ctx._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true && (e.payload as any)?.text === 'tradução em voo'));
       await node.stop('done');
     } finally { await srv.close(); }
   });

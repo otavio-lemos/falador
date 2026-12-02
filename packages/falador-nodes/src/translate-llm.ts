@@ -7,7 +7,7 @@ import { inheritTrace } from './trace.ts';
 
 const DEFAULT_BASE = 'http://127.0.0.1:8080';
 const DEFAULT_SPLASH = 'http://127.0.0.1:8000';
-const DEFAULT_MODEL = 'Hy-MT2-1.8B-8bit';
+const DEFAULT_MODEL = 'Hy-MT3-1.8B-MLX-4bit';
 
 const LANG_ISO: Record<string, string> = {
   english: 'en', portuguese: 'pt', spanish: 'es', french: 'fr', german: 'de',
@@ -91,13 +91,15 @@ export function sanitizeTranslation(raw: string): string {
 export function stripNgramLoop(text: string): string {
   const words = text.trim().split(/\s+/);
   if (words.length < 9) return text;
+  const norm = words.map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').toLowerCase());
   for (let n = 3; n <= 6; n++) {
     if (words.length < n * 3) continue;
     for (let i = 0; i <= words.length - n * 3; i++) {
-      const gram = words.slice(i, i + n).join(' ').toLowerCase();
+      const gram = norm.slice(i, i + n).join(' ');
+      if (!gram.trim()) continue;
       let reps = 1;
       let j = i + n;
-      while (j + n <= words.length && words.slice(j, j + n).join(' ').toLowerCase() === gram) {
+      while (j + n <= words.length && norm.slice(j, j + n).join(' ') === gram) {
         reps++;
         j += n;
       }
@@ -235,7 +237,7 @@ export const translateLlm: NodeTypeDef = {
     const enableThinking = (ctx.params.enableThinking as boolean | undefined) ?? false;
     const waitK = (ctx.params.waitK as number | undefined) ?? 3;
     // Sem isto, cada parcial do ASR (a cada ~100-300 ms) vira uma chamada de LLM.
-    const minIntervalMs = (ctx.params.minIntervalMs as number | undefined) ?? 350;
+    const minIntervalMs = (ctx.params.minIntervalMs as number | undefined) ?? 250;
     const historyMax = (ctx.params.historyMax as number | undefined) ?? 5;
     const historyCharBudget = (ctx.params.historyCharBudget as number | undefined) ?? 3000;
     const logprobThreshold = (ctx.params.logprobThreshold as number | undefined) ?? 0.45;
@@ -323,6 +325,7 @@ export const translateLlm: NodeTypeDef = {
     let committedSourceOffset = 0;
     let inFlightCtrl: AbortController | null = null;
     let inFlightSrc = '';
+    let inFlightPromise: Promise<void> | null = null;
     let inFlightInterrupted = false;
     let pendingPartial: { text: string; msg: { meta?: Record<string, unknown> } } | null = null;
     let thoughtSeq = 0;
@@ -361,20 +364,23 @@ export const translateLlm: NodeTypeDef = {
       withLogprobs: boolean,
       onToken: (acc: string, t0: number, tLlmTtftMs: number | undefined) => void,
       signal: AbortSignal,
+      maxTokensOverride?: number,
     ): Promise<{ text: string; tokenProbs: TokenProb[]; t0: number; tLlmTtftMs?: number; aborted: boolean }> {
       const body: Record<string, unknown> = {
         model: rawModel,
         messages: buildMessages(userText),
         temperature,
-        max_tokens: dynamicMaxTokens(userText, maxTokensCap),
+        max_tokens: maxTokensOverride ?? dynamicMaxTokens(userText, maxTokensCap),
         ...(userText.includes('\n\n') ? {} : { stop: ['\n\n'] }),
         stream: true,
         ...(adapter === 'default' ? { no_repeat_ngram_size: noRepeatNgramSize } : {}),
         chat_template_kwargs: { enable_thinking: enableThinking },
       };
       if (adapter === 'hymt') {
-        body.top_p = 0.6;
-        body.top_k = 20;
+        if (temperature !== 0) {
+          body.top_p = 0.6;
+          body.top_k = 20;
+        }
         body.repetition_penalty = 1.05;
       }
       if (withLogprobs) {
@@ -469,6 +475,31 @@ export const translateLlm: NodeTypeDef = {
       });
     }
 
+    /** Contém crescimento O(N²) em turnos longos sem pontuação terminal, fatiando em cláusula (>=10 palavras) ou na palavra 20. */
+    function extractLongClause(slice: string): { done: string; rest: string; consumed: number } | null {
+      const wordMatches = [...slice.matchAll(/\S+/g)];
+      if (wordMatches.length < 28) return null;
+
+      let best: { done: string; rest: string; consumed: number } | null = null;
+      for (const m of slice.matchAll(/[,;:]\s+/g)) {
+        const idx = m.index ?? 0;
+        const done = slice.slice(0, idx + 1).trim();
+        const consumed = idx + m[0].length;
+        const rest = slice.slice(consumed).trimStart();
+        if (countWords(done) >= 10 && rest.length > 0) {
+          best = { done, rest, consumed };
+        }
+      }
+      if (best) return best;
+
+      const w19 = wordMatches[19];
+      const w20 = wordMatches[20];
+      const done = slice.slice(0, (w19.index ?? 0) + w19[0].length).trim();
+      const consumed = w20.index ?? done.length;
+      const rest = slice.slice(consumed);
+      if (!done || !rest) return null;
+      return { done, rest, consumed };
+    }
     /** Se o texto acumulado do ASR já tem frase fechada por (. ? !) seguida de mais texto, separa para fechar em balão próprio. */
     function extractCompletedSentence(slice: string): { done: string; rest: string; consumed: number } | null {
       const m = slice.match(/^(.+?[.!?]+)\s+(.+)$/s);
@@ -531,7 +562,7 @@ export const translateLlm: NodeTypeDef = {
           if (committedSourceOffset > next.text.length) committedSourceOffset = 0;
           let activeSlice = next.text.slice(committedSourceOffset).trimStart();
           while (true) {
-            const split = extractCompletedSentence(activeSlice);
+            const split = extractCompletedSentence(activeSlice) ?? extractLongClause(activeSlice);
             if (!split) break;
             committedSourceOffset += (next.text.slice(committedSourceOffset).length - activeSlice.length) + split.consumed;
             await flushFinalSegment(split.done, next.msg, 'in_stream');
@@ -539,7 +570,13 @@ export const translateLlm: NodeTypeDef = {
           }
           if (activeSlice && (countWords(activeSlice) >= waitK || /[.!?,;:]$/.test(activeSlice))) {
             lastPartialCallAt = Date.now();
-            await runStreamPartial(activeSlice, next.msg.meta);
+            const p = runStreamPartial(activeSlice, next.msg.meta);
+            inFlightPromise = p;
+            try {
+              await p;
+            } finally {
+              if (inFlightPromise === p) inFlightPromise = null;
+            }
           }
         }
       } finally {
@@ -556,7 +593,13 @@ export const translateLlm: NodeTypeDef = {
       ctx.signal.addEventListener('abort', onRunAbort, { once: true });
 
       try {
-        const res = await callOmlxStream(userText, true, () => {}, ctrl.signal);
+        const res = await callOmlxStream(
+          userText,
+          true,
+          () => {},
+          ctrl.signal,
+          Math.min(160, dynamicMaxTokens(userText, maxTokensCap)),
+        );
         if (res.aborted || inFlightInterrupted || !res.text) return;
 
         const { committed, draft } = computeAgreement(
@@ -670,17 +713,27 @@ export const translateLlm: NodeTypeDef = {
         }
 
         pendingPartial = null;
-        if (inFlightCtrl) {
-          inFlightInterrupted = false;
-          inFlightCtrl.abort();
-          inFlightCtrl = null;
-        }
-
         if (committedSourceOffset > userText.length) committedSourceOffset = 0;
         const tailText = userText.slice(committedSourceOffset).trimStart();
 
+        if (inFlightCtrl && inFlightSrc === tailText && inFlightPromise) {
+          try { await inFlightPromise; } catch { /* noop */ }
+        } else if (inFlightCtrl) {
+          inFlightInterrupted = false;
+          inFlightCtrl.abort();
+          inFlightCtrl = null;
+          inFlightSrc = '';
+          inFlightPromise = null;
+        }
+
         if (tailText) {
-          await flushFinalSegment(tailText, msg, 'in_stream');
+          if (lastCompletedSrc === tailText && lastCompletedTgt) {
+            const reused = lastCompletedTgt;
+            resetTurnState(false);
+            await emitFinalResult(tailText, reused, msg, 0, undefined, 'in_stream');
+          } else {
+            await flushFinalSegment(tailText, msg, 'in_stream');
+          }
         }
         resetTurnState(true);
       },
@@ -688,6 +741,8 @@ export const translateLlm: NodeTypeDef = {
         pendingPartial = null;
         inFlightCtrl?.abort();
         inFlightCtrl = null;
+        inFlightSrc = '';
+        inFlightPromise = null;
         resetTurnState();
       },
       onControl(c: ControlMsg) {
@@ -698,6 +753,8 @@ export const translateLlm: NodeTypeDef = {
             inFlightCtrl.abort();
             inFlightCtrl = null;
           }
+          inFlightSrc = '';
+          inFlightPromise = null;
           resetTurnState();
           ctx.metrics.counter('translate.llm.interrupted', 1);
         }

@@ -17,7 +17,10 @@
       "type": "asr.transcript",
       "params": {
         "mode": "stream",
-        "model": "mlx-community/nemotron-3.5-asr-streaming-0.6b"
+        "model": "mlx-community/nemotron-3.5-asr-streaming-0.6b",
+        "vadSilenceMs": 350,
+        "vadPrefixPaddingMs": 200,
+        "maxPendingMs": 1200
       }
     },
     {
@@ -26,7 +29,8 @@
       "params": {
         "model": "Hy-MT3-1.8B-MLX-4bit",
         "sourceLanguage": "",
-        "targetLanguage": "English"
+        "targetLanguage": "English",
+        "minIntervalMs": 250
       }
     },
     {
@@ -36,8 +40,10 @@
         "model": "mlx-community/Kokoro-82M-bf16",
         "voice": "male",
         "targetLanguage": "",
-        "playbackRate": 1.25,
-        "ttsUrl": "http://127.0.0.1:8091"
+        "ttsSpeed": 1.25,
+        "playbackRate": 1.0,
+        "ttsUrl": "http://127.0.0.1:8091",
+        "maxQueue": 4
       }
     }
   ],
@@ -45,20 +51,23 @@
     {
       "from": "capture1.out_wav",
       "to": "asr1.in_wav",
-      "capacity": 16,
-      "overflow": "block"
+      "capacity": 32,
+      "overflow": "drop_oldest",
+      "ttlMs": 1500
     },
     {
       "from": "asr1.out_stream",
       "to": "translate1.in_stream",
-      "capacity": 16,
-      "overflow": "block"
+      "capacity": 8,
+      "overflow": "drop_oldest",
+      "ttlMs": 2500
     },
     {
       "from": "translate1.out_stream",
       "to": "out1.in_stream",
-      "capacity": 16,
-      "overflow": "block"
+      "capacity": 8,
+      "overflow": "drop_oldest",
+      "ttlMs": 4000
     },
     {
       "from": "capture1.out_txt",

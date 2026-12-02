@@ -34,14 +34,16 @@
     {
       "from": "capture1.out_wav",
       "to": "asr1.in_wav",
-      "capacity": 16,
-      "overflow": "block"
+      "capacity": 32,
+      "overflow": "drop_oldest",
+      "ttlMs": 1500
     },
     {
       "from": "asr1.out_stream",
       "to": "translate1.in_stream",
-      "capacity": 16,
-      "overflow": "block"
+      "capacity": 8,
+      "overflow": "drop_oldest",
+      "ttlMs": 2500
     },
     {
       "from": "capture1.out_txt",

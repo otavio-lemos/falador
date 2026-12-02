@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "stopWhenSourcesDone": false,
+  "description": "transcript + translate + speech (fast)",
+  "nodes": [
+    {
+      "id": "capture1",
+      "type": "capture",
+      "params": {
+        "backend": "sck",
+        "input": "",
+        "isDefault": true
+      }
+    },
+    {
+      "id": "asr1",
+      "type": "asr.transcript",
+      "params": {
+        "mode": "stream",
+        "model": "mlx-community/nemotron-3.5-asr-streaming-0.6b",
+        "vadSilenceMs": 250,
+        "vadPrefixPaddingMs": 150,
+        "maxPendingMs": 800
+      }
+    },
+    {
+      "id": "translate1",
+      "type": "translate.llm",
+      "params": {
+        "model": "Hy-MT3-1.8B-MLX-4bit",
+        "sourceLanguage": "",
+        "targetLanguage": "English",
+        "minIntervalMs": 150,
+        "waitK": 2
+      }
+    },
+    {
+      "id": "out1",
+      "type": "out.speech",
+      "params": {
+        "model": "mlx-community/Kokoro-82M-bf16",
+        "voice": "male",
+        "targetLanguage": "",
+        "ttsSpeed": 1.3,
+        "playbackRate": 1.0,
+        "ttsUrl": "http://127.0.0.1:8091",
+        "maxQueue": 3
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "capture1.out_wav",
+      "to": "asr1.in_wav",
+      "capacity": 32,
+      "overflow": "drop_oldest",
+      "ttlMs": 1500
+    },
+    {
+      "from": "asr1.out_stream",
+      "to": "translate1.in_stream",
+      "capacity": 8,
+      "overflow": "drop_oldest",
+      "ttlMs": 2500
+    },
+    {
+      "from": "translate1.out_stream",
+      "to": "out1.in_stream",
+      "capacity": 8,
+      "overflow": "drop_oldest",
+      "ttlMs": 4000
+    },
+    {
+      "from": "capture1.out_txt",
+      "to": "translate1.in_txt",
+      "capacity": 16,
+      "overflow": "block"
+    },
+    {
+      "from": "asr1.out_txt",
+      "to": "translate1.in_txt",
+      "capacity": 16,
+      "overflow": "block"
+    },
+    {
+      "from": "translate1.out_txt",
+      "to": "out1.in_txt",
+      "capacity": 16,
+      "overflow": "block"
+    }
+  ]
+}

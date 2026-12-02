@@ -117,7 +117,7 @@ def _normalize_kokoro_voice(voice: str, language: str) -> str:
     return defaults.get(lang_code, "am_adam" if is_male else "af_heart")
 
 
-def _pcm16_chunks(text, language, voice):
+def _pcm16_chunks(text, language, voice, speed=1.0):
     """PCM s16le 24 kHz à medida que o modelo fala."""
     if BACKEND == "tts":
         import inspect
@@ -130,8 +130,10 @@ def _pcm16_chunks(text, language, voice):
         if is_kokoro:
             kwargs["lang_code"] = _kokoro_lang_code(language)
             kwargs["voice"] = _normalize_kokoro_voice(voice, language)
+            if "speed" in gen_params:
+                kwargs["speed"] = speed
             if "split_pattern" in gen_params:
-                kwargs["split_pattern"] = r"(?<=[.!?])\s+"
+                kwargs["split_pattern"] = r"(?<=[.!?;,:])\s+" if len(text) > 80 else r"(?<=[.!?])\s+"
         else:
             if "voice" in gen_params and voice and voice.lower() not in ("female", "male"):
                 kwargs["voice"] = voice
@@ -286,12 +288,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             language = req.get("language", "English")
             voice = req.get("voice", "female")
+            raw_speed = req.get("speed", 1.0)
+            speed = max(0.5, min(2.0, float(1.0 if raw_speed is None else raw_speed)))
             sr = SAMPLE_RATE  # contrato do /tts-stream: _pcm16_chunks já reamostra
 
             # Segura o lock pela geração inteira (como o /tts): o cliente lê o corpo
             # sem esperar a reprodução, então o wall time é o da geração (~1,2 s).
             with LOCK:
-                gen = _pcm16_chunks(text, language, voice)
+                gen = _pcm16_chunks(text, language, voice, speed=speed)
                 first = next(gen, None)  # erro aqui ainda vira 500
                 if first is None:
                     self._send_json(500, {"error": "sem audio gerado"})
@@ -304,13 +308,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 sent = len(first)
                 self.wfile.write(first)
+                self.wfile.flush()
                 for chunk in gen:
                     self.wfile.write(chunk)
+                    self.wfile.flush()
                     sent += len(chunk)
             ms = int((time.monotonic() - t0) * 1000)
+            resolved_voice = (
+                _normalize_kokoro_voice(voice, language)
+                if (BACKEND == "tts" and "kokoro" in (MODEL_PATH or "").lower())
+                else voice
+            )
             print(
                 f"[sts-sidecar] POST /tts-stream 200 ({ms}ms, 1º chunk {first_ms}ms) "
-                f"lang={language} voice={voice} bytes={sent}",
+                f"lang={language} voice={resolved_voice} speed={speed:.2f} bytes={sent}",
                 flush=True,
             )
         except (BrokenPipeError, ConnectionResetError):
@@ -350,14 +361,22 @@ class Handler(BaseHTTPRequestHandler):
             language = _normalize_tts_language(req.get("language", "English"))
             voice = req.get("voice", "female")
             sample_rate = int(req.get("sample_rate", 16000))
+            raw_speed = req.get("speed", 1.0)
+            speed = max(0.5, min(2.0, float(1.0 if raw_speed is None else raw_speed)))
 
             with LOCK:
                 if BACKEND == "tts":
+                    import inspect
+
                     lang_code = _kokoro_lang_code(req.get("language", "English"))
                     k_voice = _normalize_kokoro_voice(voice, req.get("language", "English"))
+                    gen_params = inspect.signature(MODEL.generate).parameters
+                    gen_kwargs = {"text": text, "voice": k_voice, "lang_code": lang_code}
+                    if "speed" in gen_params:
+                        gen_kwargs["speed"] = speed
                     chunks = []
                     sr = 24000
-                    for res in MODEL.generate(text=text, voice=k_voice, lang_code=lang_code):
+                    for res in MODEL.generate(**gen_kwargs):
                         if getattr(res, "audio", None) is not None:
                             chunks.append(np.asarray(res.audio, dtype=np.float32).squeeze())
                         if getattr(res, "sample_rate", None):

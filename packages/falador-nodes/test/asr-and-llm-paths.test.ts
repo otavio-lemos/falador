@@ -381,7 +381,11 @@ describe('asr.transcript', () => {
     assert.ok(asrTranscript.validateParams!({ outputRequired: 'x' }).some((e) => e.path === 'params.outputRequired'));
     assert.ok(asrTranscript.validateParams!({ bargeInDebounceMs: -1 }).some((e) => e.path === 'params.bargeInDebounceMs'));
     assert.ok(asrTranscript.validateParams!({ maxPendingMs: 0 }).some((e) => e.path === 'params.maxPendingMs'));
-    assert.equal(asrTranscript.validateParams!({ inputRate: 16000, serverVad: true, maxPendingMs: 1000, bargeInDebounceMs: 0, outputRequired: true }).length, 0);
+    assert.ok(asrTranscript.validateParams!({ vadSilenceMs: 0 }).some((e) => e.path === 'params.vadSilenceMs'));
+    assert.ok(asrTranscript.validateParams!({ vadPrefixPaddingMs: -1 }).some((e) => e.path === 'params.vadPrefixPaddingMs'));
+    assert.ok(asrTranscript.validateParams!({ vadThreshold: -0.1 }).some((e) => e.path === 'params.vadThreshold'));
+    assert.ok(asrTranscript.validateParams!({ vadThreshold: 1.1 }).some((e) => e.path === 'params.vadThreshold'));
+    assert.equal(asrTranscript.validateParams!({ inputRate: 16000, serverVad: true, maxPendingMs: 1200, vadSilenceMs: 350, vadPrefixPaddingMs: 200, vadThreshold: 0.5, bargeInDebounceMs: 0, outputRequired: true }).length, 0);
     assert.equal(asrTranscript.outputs.length, 2, 'duas saídas: out_stream + out_txt');
     assert.deepEqual(asrTranscript.outputs.map((o) => o.name), ['out_stream', 'out_txt']);
     assert.equal(asrTranscript.outputs[0].type, 'tokens_parcial');
@@ -519,6 +523,45 @@ describe('asr.transcript', () => {
       assert.ok(ws.connections[0].received.some((m) => m.type === 'session.update'));
       assert.ok(ws.connections[0].received.some((m) => m.type === 'input_audio_buffer.append'));
       await node.stop('done');
+    } finally { await ws.close(); }
+  });
+
+  test('session.update envia turn_detection com defaults e valores customizados (e null se serverVad=false)', async () => {
+    const ws = await wsMockServer();
+    try {
+      const ctx1 = makeCtx({ url: ws.url });
+      const n1 = asrTranscript.create(ctx1) as NodeRuntime;
+      await n1.start();
+      await waitFor(() => ws.connections[0]?.received.some((m) => m.type === 'session.update'), 3000);
+      const upd1 = ws.connections[0].received.find((m) => m.type === 'session.update') as any;
+      assert.deepEqual(upd1.session.audio.input.turn_detection, {
+        type: 'server_vad',
+        threshold: 0.5,
+        prefix_padding_ms: 200,
+        silence_duration_ms: 350,
+      });
+      await n1.stop('done');
+
+      const ctx2 = makeCtx({ url: ws.url, vadThreshold: 0.7, vadPrefixPaddingMs: 150, vadSilenceMs: 250 });
+      const n2 = asrTranscript.create(ctx2) as NodeRuntime;
+      await n2.start();
+      await waitFor(() => ws.connections[1]?.received.some((m) => m.type === 'session.update'), 3000);
+      const upd2 = ws.connections[1].received.find((m) => m.type === 'session.update') as any;
+      assert.deepEqual(upd2.session.audio.input.turn_detection, {
+        type: 'server_vad',
+        threshold: 0.7,
+        prefix_padding_ms: 150,
+        silence_duration_ms: 250,
+      });
+      await n2.stop('done');
+
+      const ctx3 = makeCtx({ url: ws.url, serverVad: false });
+      const n3 = asrTranscript.create(ctx3) as NodeRuntime;
+      await n3.start();
+      await waitFor(() => ws.connections[2]?.received.some((m) => m.type === 'session.update'), 3000);
+      const upd3 = ws.connections[2].received.find((m) => m.type === 'session.update') as any;
+      assert.equal(upd3.session.audio.input.turn_detection, null);
+      await n3.stop('done');
     } finally { await ws.close(); }
   });
 });

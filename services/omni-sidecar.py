@@ -246,8 +246,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 sent = len(first)
                 self.wfile.write(first)
+                self.wfile.flush()
                 for chunk in gen:
                     self.wfile.write(chunk)
+                    self.wfile.flush()
                     sent += len(chunk)
             ms = int((time.monotonic() - t0) * 1000)
             print(

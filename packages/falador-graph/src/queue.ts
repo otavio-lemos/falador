@@ -59,12 +59,12 @@ export class BoundedEdge {
   }
 
   private expiredNow(): number {
-    if (this.opts.ttlMs === undefined) return 0;
     const now = this.clock.now();
     let n = 0;
     while (this.q.length > 0) {
       const head = this.q[0];
-      if (head.ttl !== undefined && now - head.ts > head.ttl) {
+      const ttl = head.ttl ?? this.opts.ttlMs;
+      if (ttl !== undefined && now - head.ts > ttl) {
         this.q.shift();
         n++;
       } else break;
@@ -125,7 +125,8 @@ export class BoundedEdge {
           }
           if (this.closed) throw new EdgeClosedError(this.name, 'closed while blocked');
           // espaço obtido: reavalia TTL antes de entrar
-          if (env.ttl !== undefined && this.clock.now() - env.ts > env.ttl) {
+          const ttl = env.ttl ?? this.opts.ttlMs;
+          if (ttl !== undefined && this.clock.now() - env.ts > ttl) {
             this.stats.expired++;
             this.onEvent({ kind: 'expired', dropped: 1 });
             return;

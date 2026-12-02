@@ -41,8 +41,34 @@ class FakeTtsModel:
     def __init__(self, sample_rate, seconds=0.5):
         self.sample_rate = sample_rate
         self.seconds = seconds
+        self.last_kwargs = None
+
+    def generate(self, *, text, voice=None, lang_code=None, split_pattern=None, speed=None):
+        self.last_kwargs = {
+            "text": text,
+            "voice": voice,
+            "lang_code": lang_code,
+            "split_pattern": split_pattern,
+            "speed": speed,
+        }
+        yield FakeResult(np.zeros(int(self.sample_rate * self.seconds), dtype=np.float32), self.sample_rate)
+
+
+class FakeTtsModelNoSpeed:
+    """Modelo sem parâmetro speed na assinatura de generate()."""
+
+    def __init__(self, sample_rate=24000, seconds=0.2):
+        self.sample_rate = sample_rate
+        self.seconds = seconds
+        self.last_kwargs = None
 
     def generate(self, *, text, voice=None, lang_code=None, split_pattern=None):
+        self.last_kwargs = {
+            "text": text,
+            "voice": voice,
+            "lang_code": lang_code,
+            "split_pattern": split_pattern,
+        }
         yield FakeResult(np.zeros(int(self.sample_rate * self.seconds), dtype=np.float32), self.sample_rate)
 
 
@@ -65,6 +91,31 @@ class TtsStreamContract(unittest.TestCase):
                 2,
                 f"origem {origem} Hz: {amostras} amostras, esperado ~{esperado}",
             )
+
+    def test_speed_repassado_quando_suportado(self):
+        model = FakeTtsModel(24000, seconds=0.2)
+        sidecar.MODEL = model
+        b"".join(sidecar._pcm16_chunks("olá mundo.", "Portuguese", "female", speed=1.25))
+        self.assertEqual(model.last_kwargs["speed"], 1.25)
+
+        no_speed_model = FakeTtsModelNoSpeed()
+        sidecar.MODEL = no_speed_model
+        b"".join(sidecar._pcm16_chunks("olá mundo.", "Portuguese", "female", speed=1.25))
+        self.assertNotIn("speed", no_speed_model.last_kwargs)
+
+    def test_split_pattern_por_tamanho(self):
+        model = FakeTtsModel(24000, seconds=0.2)
+        sidecar.MODEL = model
+
+        texto_curto = "Frase curta."
+        self.assertLessEqual(len(texto_curto), 80)
+        b"".join(sidecar._pcm16_chunks(texto_curto, "Portuguese", "female"))
+        self.assertEqual(model.last_kwargs["split_pattern"], r"(?<=[.!?])\s+")
+
+        texto_longo = "Esta é uma frase propositalmente longa, com vírgulas e mais de oitenta caracteres no total."
+        self.assertGreater(len(texto_longo), 80)
+        b"".join(sidecar._pcm16_chunks(texto_longo, "Portuguese", "female"))
+        self.assertEqual(model.last_kwargs["split_pattern"], r"(?<=[.!?;,:])\s+")
 
 
 if __name__ == "__main__":

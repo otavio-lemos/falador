@@ -7,7 +7,7 @@ import { payloadText, postJsonBytes } from './sse.ts';
 import { inheritTrace } from './trace.ts';
 
 const DEFAULT_BASE = 'http://127.0.0.1:8080';
-const DEFAULT_MODEL = 'd1-2B-MLX-4bit';
+const DEFAULT_MODEL = 'LiquidAI--d1-2B-MLX-4bit';
 const SYSTEMONE_TIMEOUT_MS = 300;
 
 function wordCount(s: string): number {

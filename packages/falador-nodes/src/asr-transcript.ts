@@ -90,6 +90,9 @@ const streamEngine: NodeTypeDef = {
     'commitEveryMs',
     'silenceThresholdMs',
     'maxPendingMs',
+    'vadSilenceMs',
+    'vadPrefixPaddingMs',
+    'vadThreshold',
     'emitInterruptOnSpeech',
     'bargeInDebounceMs',
     'outputRequired',
@@ -108,10 +111,16 @@ const streamEngine: NodeTypeDef = {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
       }
     }
-    for (const k of ['inputRate', 'commitEveryMs', 'silenceThresholdMs', 'maxPendingMs'] as const) {
+    for (const k of ['inputRate', 'commitEveryMs', 'silenceThresholdMs', 'maxPendingMs', 'vadSilenceMs'] as const) {
       if (p[k] !== undefined && (typeof p[k] !== 'number' || Number.isNaN(p[k]) || p[k] <= 0)) {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser número > 0` });
       }
+    }
+    if (p.vadPrefixPaddingMs !== undefined && (typeof p.vadPrefixPaddingMs !== 'number' || Number.isNaN(p.vadPrefixPaddingMs) || p.vadPrefixPaddingMs < 0)) {
+      errs.push({ path: 'params.vadPrefixPaddingMs', code: 'INVALID_PARAM', message: 'vadPrefixPaddingMs deve ser número >= 0' });
+    }
+    if (p.vadThreshold !== undefined && (typeof p.vadThreshold !== 'number' || Number.isNaN(p.vadThreshold) || p.vadThreshold < 0 || p.vadThreshold > 1)) {
+      errs.push({ path: 'params.vadThreshold', code: 'INVALID_PARAM', message: 'vadThreshold deve ser número entre 0 e 1' });
     }
     if (p.bargeInDebounceMs !== undefined && (typeof p.bargeInDebounceMs !== 'number' || Number.isNaN(p.bargeInDebounceMs) || p.bargeInDebounceMs < 0)) {
       errs.push({ path: 'params.bargeInDebounceMs', code: 'INVALID_PARAM', message: 'bargeInDebounceMs deve ser número >= 0' });
@@ -136,7 +145,10 @@ const streamEngine: NodeTypeDef = {
     const serverVad = (ctx.params.serverVad as boolean | undefined) ?? true;
     const commitEveryMs = (ctx.params.commitEveryMs as number | undefined) ?? 900;
     const silenceThresholdMs = (ctx.params.silenceThresholdMs as number | undefined) ?? 800;
-    const maxPendingMs = (ctx.params.maxPendingMs as number | undefined) ?? 2000;
+    const maxPendingMs = (ctx.params.maxPendingMs as number | undefined) ?? 1200;
+    const vadSilenceMs = (ctx.params.vadSilenceMs as number | undefined) ?? 350;
+    const vadPrefixPaddingMs = (ctx.params.vadPrefixPaddingMs as number | undefined) ?? 200;
+    const vadThreshold = (ctx.params.vadThreshold as number | undefined) ?? 0.5;
     const emitInterruptOnSpeech = (ctx.params.emitInterruptOnSpeech as boolean | undefined) ?? false;
     const bargeInDebounceMs = (ctx.params.bargeInDebounceMs as number | undefined) ?? 300;
     const onCaption = ctx.bindings.__onCaption as
@@ -201,7 +213,14 @@ const streamEngine: NodeTypeDef = {
         // Declara taxa 16k e turn detection. (server default é 24000.)
         const audioInput: Record<string, unknown> = {
           format: { type: 'audio/pcm', rate: inputRate },
-          turn_detection: serverVad ? { type: 'server_vad' } : null,
+          turn_detection: serverVad
+            ? {
+                type: 'server_vad',
+                threshold: vadThreshold,
+                prefix_padding_ms: vadPrefixPaddingMs,
+                silence_duration_ms: vadSilenceMs,
+              }
+            : null,
         };
         if (process.env.FALADOR_ASR_DEBUG) console.error(`[asr dbg ${Math.round(Date.now() / 1000) % 10000}] ONOPEN inputRate=${inputRate} serverVad=${serverVad} pending=${pending.length}`);
         ws?.send(JSON.stringify({ type: 'session.update', session: { audio: { input: audioInput } } }));

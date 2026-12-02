@@ -53,7 +53,7 @@ var excludedNow: [SCRunningApplication] = []
 // deles estiver vivo, o SCK entrega SILÊNCIO no lugar do áudio capturado.
 let gateLock = NSLock()
 var gateActive = false
-let gateNames = ["afplay", "ffplay"]  // players do Falador (regra L27: acoplamento por nome)
+let gateNames = ["afplay", "ffplay", "play-pcm"]  // players do Falador (regra L27: acoplamento por nome)
 
 func anyGateProcessAlive() -> Bool {
     for name in gateNames {
@@ -190,7 +190,7 @@ final class ProcessTapCapture {
         log("ProcessTap ativo (excluindo PIDs: \(pids.sorted().map(String.init).joined(separator: ",")))")
 
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "falador.tap.monitor"))
-        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self = self else { return }
             let next = self.resolveExcludedPids()
