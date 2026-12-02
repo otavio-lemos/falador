@@ -222,7 +222,7 @@ export const translateLlm: NodeTypeDef = {
     const rawSourceLang = String(ctx.params.sourceLanguage ?? '').trim();
     const rawTargetLang = String(ctx.params.targetLanguage ?? '').trim() || 'Portuguese';
 
-    const temperature = (ctx.params.temperature as number | undefined) ?? 0.1;
+    const temperature = (ctx.params.temperature as number | undefined) ?? (adapter === 'hymt' ? 0.7 : 0.1);
     const maxTokensCap = (ctx.params.maxTokens as number | undefined) ?? 256;
     const enableThinking = (ctx.params.enableThinking as boolean | undefined) ?? false;
     const waitK = (ctx.params.waitK as number | undefined) ?? 3;
@@ -292,13 +292,7 @@ export const translateLlm: NodeTypeDef = {
       }
 
       if (adapter === 'hymt') {
-        const msgs: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-        for (const h of history) {
-          msgs.push({ role: 'user', content: buildUserPrompt(h.src, effectiveSourceLang(h.src)) });
-          msgs.push({ role: 'assistant', content: h.tgt });
-        }
-        msgs.push({ role: 'user', content: buildUserPrompt(userText, srcLang) });
-        return msgs;
+        return [{ role: 'user', content: buildUserPrompt(userText, srcLang) }];
       }
 
       const msgs: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
