@@ -8,6 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decisionLlm, turnDetector, translateLlm } from '../src/index.ts';
+import { computeAgreement } from '../src/translate-llm.ts';
 import type { NodeCtx, NodeRuntime } from '../../falador-graph/src/index.ts';
 
 type AnyCtx = NodeCtx & {
@@ -262,7 +263,57 @@ describe('translate.llm', () => {
     assert.ok(translateLlm.validateParams!({ temperature: 'x' }).some((e) => e.path === 'params.temperature'));
     assert.ok(translateLlm.validateParams!({ maxTokens: NaN }).some((e) => e.path === 'params.maxTokens'));
     assert.ok(translateLlm.validateParams!({ enableThinking: 'x' }).some((e) => e.path === 'params.enableThinking'));
-    assert.equal(translateLlm.validateParams!({ baseUrl: 'http://x', model: 'm', sourceLanguage: 'en', targetLanguage: 'pt', temperature: 0, maxTokens: 10, enableThinking: false }).length, 0);
+    assert.ok(translateLlm.validateParams!({ minIntervalMs: -1 }).some((e) => e.path === 'params.minIntervalMs'));
+    assert.equal(translateLlm.validateParams!({ baseUrl: 'http://x', model: 'm', sourceLanguage: 'en', targetLanguage: 'pt', temperature: 0, maxTokens: 10, enableThinking: false, minIntervalMs: 250 }).length, 0);
+  });
+
+  test('in_stream: parciais próximos são coalescidos (minIntervalMs), não 1 chamada por parcial', async () => {
+    let calls = 0;
+    const srv = await httpServer((_req, _body, res) => {
+      calls += 1;
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"choices":[{"delta":{"content":"texto traduzido"}}]}\n\n');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }, 20);
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, model: 'm', targetLanguage: 'Portuguese', waitK: 3, minIntervalMs: 250 });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      const words = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      for (let i = 3; i <= words.length; i += 1) {
+        await node.onInput('in_stream', { seq: i, ts: i, payload: { text: words.slice(0, i).join(' '), final: false } } as any);
+        await delay(40);
+      }
+      await delay(400);
+      assert.ok(calls >= 1, 'deveria traduzir pelo menos uma vez');
+      assert.ok(calls <= 3, `esperava no máximo 3 chamadas de LLM para 6 parciais, foram ${calls}`);
+      await node.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('in_stream: committed nunca volta atrás quando o LLM revisa o começo (evita fala duplicada)', () => {
+    // 2ª tradução parcial começa diferente ("Everyone, ..." em vez de "Good evening to everyone,").
+    // O que já foi falado não pode ser reemitido: committed só cresce.
+    const revisao = computeAgreement(
+      'Good evening to everyone,',
+      'Everyone, and welcome to the presentation of our new product.',
+      'Good evening to everyone,',
+      [],
+      0.5,
+    );
+    assert.equal(revisao.committed, 'Good evening to everyone,');
+
+    const extensao = computeAgreement(
+      'Good evening to everyone, welcome',
+      'Good evening to everyone, welcome',
+      'Good evening to',
+      [],
+      0.5,
+    );
+    assert.equal(extensao.committed, 'Good evening to everyone, welcome');
   });
 
   test('in_txt: tradução via SSE emite out_stream (parciais + final) e out_txt', async () => {

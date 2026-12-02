@@ -11,6 +11,9 @@ SNAP_LFM3_AUDIO="$HOME/.cache/huggingface/hub/models--LiquidAI--LFM3-Audio-2B-ML
 # caminho real = snapshot do cache HF (o path antigo do lmstudio não existe nesta máquina — causava "load failed: Local path not found" no :8090)
 SNAP_NEMOTRON_ASR="$HOME/.cache/huggingface/hub/models--mlx-community--nemotron-3.5-asr-streaming-0.6b/snapshots/e550040c0478027ed679b2b6b0d055502c103663"
 SNAP_LFM3_OMNI="$HOME/.lmstudio/models/LiquidAI/LFM3-Omni-2B-MLX-8bit"
+# Kokoro é o TTS do fluxo transcript-translate-speech.json (out.speech valida o modelo
+# carregado no :8091 contra o do fluxo). Snapshot resolvido por glob: o hash muda a cada download.
+SNAP_KOKORO="$(ls -d "$HOME"/.cache/huggingface/hub/models--mlx-community--Kokoro-82M-bf16/snapshots/*/ 2>/dev/null | head -1)"
 # Alternativa anterior (Voxtral-Mini-4B-Realtime-2602-4bit):
 # SNAP_VOXTRAL="$HOME/.cache/huggingface/hub/models--mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit/snapshots/fdebf7b2af834a1db4b8a3c99ab7480b333adf9e"
 VENV_DIR="$REPO_DIR/.venv"
@@ -36,7 +39,7 @@ OMLX_KEY_ARG=""
 # Nota: NÃO passar --model-dir para o omlx se ~/.omlx/settings.json já existir, pois o omlx
 # persiste flags de CLI por cima do settings.json (apagando model_dirs como ~/.lmstudio/models).
 ASR_MODEL="${FALADOR_ASR_MODEL:-$SNAP_NEMOTRON_ASR}"
-TTS_MODEL="${FALADOR_TTS_MODEL:-$SNAP_LFM3_AUDIO}"
+TTS_MODEL="${FALADOR_TTS_MODEL:-${SNAP_KOKORO:-$SNAP_LFM3_AUDIO}}"
 OMNI_MODEL="${FALADOR_OMNI_MODEL:-$SNAP_LFM3_OMNI}"
 
 SERVICES=(

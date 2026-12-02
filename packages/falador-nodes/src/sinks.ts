@@ -1,10 +1,12 @@
 // falador-nodes — sinks: Fala em streaming (out.speech) e reprodução de áudio (afplay).
 import type { ChildProcess } from 'node:child_process';
-import { spawn } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { createWriteStream, existsSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { ControlMsg, NodeCtx, NodeRuntime, NodeTypeDef } from '../../falador-graph/src/index.ts';
 import { payloadText } from './sse.ts';
 import { detectSourceLanguage } from './translate-llm.ts';
@@ -71,7 +73,8 @@ export const outSpeech: NodeTypeDef = {
     const sampleRateHz = (ctx.params.sampleRateHz as number | undefined) ?? 24000;
     const timeoutMs = (ctx.params.timeoutMs as number | undefined) ?? 60_000;
     const maxTextChars = (ctx.params.maxTextChars as number | undefined) ?? 1400;
-    const player = (ctx.params.player as string | undefined) ?? '/opt/homebrew/bin/ffplay';
+    const defaultPlayer = fileURLToPath(new URL('../../../services/play-pcm', import.meta.url));
+    const player = (ctx.params.player as string | undefined) ?? defaultPlayer;
     const playbackRate = (ctx.params.playbackRate as number | undefined) ?? 1.25;
     const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 16;
     const onCaption = ctx.bindings.__onCaption as
@@ -164,7 +167,7 @@ export const outSpeech: NodeTypeDef = {
       if (ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) return;
 
       const sr = Number(res.headers.get('x-sample-rate')) || sampleRateHz;
-      ctx.log('info', `fala: "${item.text.slice(0, 80)}" (streaming ${sr} Hz)`);
+      ctx.log('info', `fala: "${item.text}"`);
 
       const tPlay = Date.now();
       let bytes = 0;
@@ -179,9 +182,15 @@ export const outSpeech: NodeTypeDef = {
           await Promise.race([oldExit, new Promise<void>((r) => setTimeout(r, 1000))]);
         }
         if (!activeChild) {
-          const args = ['-f', 's16le', '-ar', String(sr), '-ch_layout', 'mono', '-nodisp', '-autoexit', '-loglevel', 'error'];
-          if (playbackRate !== 1) args.push('-af', `atempo=${playbackRate}`);
-          args.push('-');
+          const isPlayPcm = player === defaultPlayer || /(?:^|\/)play-pcm$/.test(player);
+          const args = isPlayPcm
+            ? ['--rate', String(sr), '--speed', String(playbackRate)]
+            : [
+                '-f', 's16le', '-ar', String(sr), '-ch_layout', 'mono',
+                '-nodisp', '-autoexit', '-loglevel', 'error',
+                ...(playbackRate !== 1 ? ['-af', `atempo=${playbackRate}`] : []),
+                '-',
+              ];
           const p = spawn(player, args, { stdio: ['pipe', 'ignore', 'ignore'] });
           activeChild = p;
           activeChildSr = sr;
@@ -226,6 +235,22 @@ export const outSpeech: NodeTypeDef = {
         } catch { /* stream abortado */ }
 
         if (item.gen === generation && bytes > 0) {
+          const audioMs = Math.round((bytes / (2 * sr * playbackRate)) * 1000);
+          const elapsedMs = Date.now() - tPlay;
+          const remainMs = Math.max(0, audioMs - elapsedMs - 120);
+          if (remainMs > 0) {
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, remainMs);
+              const check = setInterval(() => {
+                if (stopped || ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) {
+                  clearTimeout(t);
+                  clearInterval(check);
+                  resolve();
+                }
+              }, 50);
+              setTimeout(() => clearInterval(check), remainMs + 10);
+            });
+          }
           ctx.metrics.timer('out.speech.ttft.ms', tPlay - tTts);
           ctx.metrics.timer('out.speech.playback.ms', Date.now() - tPlay);
           ctx.log(
@@ -381,17 +406,19 @@ export const outSpeech: NodeTypeDef = {
     }
 
     function drainCommittedClause(unspokenWords: string[]): string[] | null {
+      // Fala até a ÚLTIMA pontuação já estável — o Kokoro fatia em frases por dentro,
+      // então mandar o trecho inteiro mantém a prosódia e evita N sínteses por frase.
       const joined = unspokenWords.join(' ');
       const re = /[,;:.!?]+(?:\s+|$)/g;
+      let cut = -1;
       let match: RegExpExecArray | null;
       while ((match = re.exec(joined)) !== null) {
         const prefix = joined.slice(0, match.index + match[0].length).trim();
-        const clauseWords = prefix.split(/\s+/).filter(Boolean);
-        if (clauseWords.length >= 3) return clauseWords;
+        if (prefix.split(/\s+/).filter(Boolean).length >= 3) cut = match.index + match[0].length;
       }
-      if (unspokenWords.length >= 14) {
-        return unspokenWords.slice(0, 10);
-      }
+      if (cut > 0) return joined.slice(0, cut).trim().split(/\s+/).filter(Boolean);
+      // Sem pontuação estável ainda: só fatia quando já acumulou texto demais para esperar.
+      if (unspokenWords.length >= 12) return unspokenWords;
       return null;
     }
 
@@ -411,6 +438,13 @@ export const outSpeech: NodeTypeDef = {
 
     return {
       async start() {
+        if (player === defaultPlayer) {
+          const swiftPath = `${defaultPlayer}.swift`;
+          if (!existsSync(defaultPlayer) || (existsSync(swiftPath) && statSync(swiftPath).mtimeMs > statSync(defaultPlayer).mtimeMs)) {
+            ctx.log('info', 'compilando play-pcm.swift…');
+            await promisify(execFile)('swiftc', ['-O', swiftPath, '-o', defaultPlayer]);
+          }
+        }
         if (rawModel && rawModel !== '-' && rawModel !== '—') {
           try {
             const hRes = await fetch(`${ttsUrl}/health`, { signal: AbortSignal.timeout(1500) });

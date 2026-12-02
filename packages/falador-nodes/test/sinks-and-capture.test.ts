@@ -87,6 +87,55 @@ describe('out.speech', () => {
     assert.equal(captureInput.validateParams!({ backend: 'sck', isDefault: true }).length, 0);
   });
 
+  test('in_stream: espera a pontuação e fala a frase inteira (não fatia em 5 palavras)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-speech-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const spoken: string[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        spoken.push(JSON.parse(body).text);
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(4800, 7));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+
+    const ctx = makeCtx({
+      ttsUrl: `http://127.0.0.1:${port}`,
+      voice: 'male',
+      playbackRate: 1,
+      player: fakePlayer,
+      targetLanguage: 'English',
+    });
+    const node = outSpeech.create(ctx) as NodeRuntime;
+    await node.start();
+
+    const partial = 'This is a fairly long translated sentence without any punctuation yet';
+    await node.onInput('in_stream', { seq: 1, ts: 1, payload: { text: partial, committed: partial, draft: '', final: false } } as any);
+    await delay(80);
+    assert.deepEqual(spoken, [], 'sem pontuação não deveria falar 5 palavras soltas');
+
+    const withComma = `${partial}, and it keeps going here`;
+    await node.onInput('in_stream', { seq: 2, ts: 2, payload: { text: withComma, committed: withComma, draft: '', final: false } } as any);
+    await waitFor(() => spoken.length >= 1, 2000);
+    assert.equal(spoken.length, 1);
+    assert.equal(
+      spoken[0],
+      `${partial},`,
+      'fala a cláusula até a pontuação de uma vez, não em pedaços de 5 palavras',
+    );
+
+    await node.stop('done');
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test('in_txt: detecta idioma e sintetiza/toca em streaming sem emitir legenda', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'falador-out-speech-'));
     const fakePlayer = join(dir, 'play.sh');

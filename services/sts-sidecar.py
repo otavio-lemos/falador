@@ -50,6 +50,9 @@ from sidecar_common import (
 MODEL = None
 MODEL_PATH = None
 BACKEND = "lfm3"
+# Contrato do PCM que sai do /tts-stream (X-Sample-Rate). O nó out.speech toca
+# nesse rate; modelos cujo sample rate diverge são reamostrados em _pcm16_chunks.
+SAMPLE_RATE = 24000
 LOCK = threading.Lock()  # MLX não é thread-safe entre generates
 
 
@@ -117,11 +120,41 @@ def _normalize_kokoro_voice(voice: str, language: str) -> str:
 def _pcm16_chunks(text, language, voice):
     """PCM s16le 24 kHz à medida que o modelo fala."""
     if BACKEND == "tts":
-        lang_code = _kokoro_lang_code(language)
-        k_voice = _normalize_kokoro_voice(voice, language)
-        for res in MODEL.generate(text=text, voice=k_voice, lang_code=lang_code):
-            if getattr(res, "audio", None) is not None:
-                yield _to_pcm16(res.audio)
+        import inspect
+        import numpy as np
+
+        is_kokoro = "kokoro" in MODEL_PATH.lower()
+        gen_sig = inspect.signature(MODEL.generate)
+        gen_params = gen_sig.parameters
+        kwargs = {"text": text}
+        if is_kokoro:
+            kwargs["lang_code"] = _kokoro_lang_code(language)
+            kwargs["voice"] = _normalize_kokoro_voice(voice, language)
+            if "split_pattern" in gen_params:
+                kwargs["split_pattern"] = r"(?<=[.!?])\s+"
+        else:
+            if "voice" in gen_params and voice and voice.lower() not in ("female", "male"):
+                kwargs["voice"] = voice
+            if "lang_code" in gen_params:
+                kwargs["lang_code"] = language
+            if "stream" in gen_params:
+                kwargs["stream"] = True
+            if "streaming_interval" in gen_params:
+                kwargs["streaming_interval"] = 0.5
+
+        for res in MODEL.generate(**kwargs):
+            audio = getattr(res, "audio", None)
+            if audio is None:
+                continue
+            sr = int(getattr(res, "sample_rate", SAMPLE_RATE) or SAMPLE_RATE)
+            arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if arr.size == 0:
+                continue
+            if sr != SAMPLE_RATE and sr > 0:
+                n_out = max(1, int(round(arr.size * SAMPLE_RATE / sr)))
+                idx = np.linspace(0, arr.size - 1, n_out, dtype=np.float32)
+                arr = np.interp(idx, np.arange(arr.size, dtype=np.float32), arr).astype(np.float32)
+            yield _to_pcm16(arr)
         return
 
     import zlib
@@ -253,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             language = req.get("language", "English")
             voice = req.get("voice", "female")
-            sr = 24000  # o codec do LFM3-Audio sai sempre a 24 kHz
+            sr = SAMPLE_RATE  # contrato do /tts-stream: _pcm16_chunks já reamostra
 
             # Segura o lock pela geração inteira (como o /tts): o cliente lê o corpo
             # sem esperar a reprodução, então o wall time é o da geração (~1,2 s).

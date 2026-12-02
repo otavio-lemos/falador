@@ -16,6 +16,9 @@ services/capture-sck
 # artefatos de build da UI
 apps/web/dist/
 
+# binário Swift compilado do player de áudio (fonte em services/play-pcm.swift)
+services/play-pcm
+
 # dados runtime do RAG, auditoria de execução e atas de sessão (privados)
 context/
 context/docs.json

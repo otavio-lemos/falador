@@ -12,7 +12,7 @@
 |---|---|---|---|
 | **8080** | `omlx-server` (brew, Apache-2.0) | LLM texto, OpenAI-compat (SSE) + `/v1/systemone` | `LFM3-Omni-2B-MLX-8bit` / `LFM3-1.7B-MLX-4bit` / `d1-2B-MLX-4bit` |
 | **8090** | `python -m mlx_audio.server` | ASR **streaming** OpenAI Realtime subset (`/v1/realtime`) | `nemotron-3.5-asr-streaming-0.6b` (40 idiomas, auto-detect EN/PT; Voxtral-4B também suportado) |
-| **8091** | `services/sts-sidecar.py` (nosso) | `POST /tts` (WAV) + `POST /tts-stream` (PCM por frame) + `POST /asr-translate` (tradução nativa por janela, `role:"system"`) | `LFM3-Audio-2B-MLX-8bit` |
+| **8091** | `services/sts-sidecar.py` (nosso) | `POST /tts` (WAV) + `POST /tts-stream` (PCM por frame) + `POST /asr-translate` (tradução nativa por janela, `role:"system"`) | `Kokoro-82M-bf16` (padrão do `faladorctl`); `LFM3-Audio-2B-MLX-8bit` via `FALADOR_TTS_MODEL=<snapshot>` |
 | **8092** | `services/omni-sidecar.py` (nosso) | mesmos endpoints do 8091 (`/tts`, `/tts-stream`, `/asr-translate` via `stream_slots` `generation_mode="text"`) | `LFM3-Omni-2B-MLX-8bit` |
 | **8787** | `apps/web-server.mjs` (nosso, zero-dep) | UI web + host: catálogo, flows, run NDJSON/SSE, gates | — (spawn do runner) |
 
@@ -61,12 +61,21 @@ cd "$(git rev-parse --show-toplevel)"
 
 > Só modelos com contrato `StreamingSession` (feed/step/close) funcionam no `/v1/realtime`: **Voxtral** e `voxtral_realtime`. LFM3-Audio NÃO — o WS rejeita com "does not support streaming" (AGENTS.md §4).
 
-**3) TTS + tradução nativa (sidecar, :8091)**
+**3) TTS (sidecar, :8091)**
+
+O `faladorctl` sobe o `:8091` com **Kokoro** (modelo que `transcript-translate-speech.json` declara; `out.speech` recusa o run se o modelo carregado divergir). Para o LFM3-Audio (tradução nativa por janela em `/asr-translate`), suba com override:
+
+```bash
+FALADOR_TTS_MODEL="$HOME/.cache/huggingface/hub/models--LiquidAI--LFM3-Audio-2B-MLX-8bit/snapshots/000ea4f93adbfdabd4b24295b5e838f6a1f0ffa8" \
+  ./faladorctl restart
+```
+
+Manual:
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 .venv/bin/python services/sts-sidecar.py \
-  --model "$HOME/.cache/huggingface/hub/models--LiquidAI--LFM3-Audio-2B-MLX-8bit/snapshots/000ea4f93adbfdabd4b24295b5e838f6a1f0ffa8" \
+  --model "$(ls -d "$HOME"/.cache/huggingface/hub/models--mlx-community--Kokoro-82M-bf16/snapshots/*/ | head -1)" \
   --port 8091
 ```
 

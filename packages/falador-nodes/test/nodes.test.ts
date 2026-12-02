@@ -417,6 +417,12 @@ test('N9: decision.llm roteia o payload para a porta da opção escolhida', asyn
 test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do engine', async () => {
   const sidecarUp = await probeTcp(8091);
   if (!sidecarUp) return; // sidecar fora do ar: nada a provar aqui (live test)
+  // O :8091 pode estar servindo outro backend (ex.: Kokoro para out.speech). Este teste
+  // é do LFM3-Audio; sem ele no ar, /asr-translate não existe e não há o que provar.
+  const health = await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(1500) })
+    .then((r) => r.json() as Promise<{ backend?: string }>)
+    .catch(() => ({ backend: undefined }));
+  if (health.backend !== 'lfm3') return;
   const fraseEn = 'This is a live test. The quick brown fox jumps over the lazy dog.';
   const sampleRate = 24000;
   const frameMs = 100;

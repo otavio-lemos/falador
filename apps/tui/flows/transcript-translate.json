@@ -24,7 +24,7 @@
       "id": "translate1",
       "type": "translate.llm",
       "params": {
-        "model": "Hy-MT2-1.8B-8bit",
+        "model": "Hy-MT3-1.8B-MLX-4bit",
         "sourceLanguage": "",
         "targetLanguage": "Portuguese"
       }

@@ -1569,7 +1569,7 @@ export function LiveView({
       tagType = 'warm-gray'; accent = 'var(--cds-support-info)'; icon = <Terminal size={18} />;
     }
     if (m.nodeType) accent = accentOf(m.nodeType);
-    const meta = metricsByNode[m.nodeId] ? (
+    const meta = m.kind !== 'audio' && metricsByNode[m.nodeId] ? (
       <span className="live-chat-metrics" title="Contexto / Tokens por segundo / Tempo">
         {metricsByNode[m.nodeId]}
       </span>

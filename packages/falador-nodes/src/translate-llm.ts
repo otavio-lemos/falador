@@ -153,8 +153,12 @@ export function computeAgreement(
   }
 
   let committed = candidateCommitted;
-  if (prevCommitted && currentText.toLowerCase().startsWith(prevCommitted.toLowerCase())) {
-    if (prevCommitted.length > committed.length) committed = prevCommitted;
+  // Monotônico: o que já foi falado não pode ser trocado. Se a nova tradução revisou
+  // o começo, mantém o prefixo anterior (o out.speech depende disto para não repetir).
+  if (prevCommitted) {
+    const extendsPrev = currentText.toLowerCase().startsWith(prevCommitted.toLowerCase())
+      && candidateCommitted.length >= prevCommitted.length;
+    committed = extendsPrev ? candidateCommitted : prevCommitted;
   }
 
   const draft = committed.length > 0 && currentText.toLowerCase().startsWith(committed.toLowerCase())
@@ -181,6 +185,7 @@ export const translateLlm: NodeTypeDef = {
     'maxTokens',
     'enableThinking',
     'waitK',
+    'minIntervalMs',
     'historyMax',
     'historyCharBudget',
     'logprobThreshold',
@@ -203,10 +208,13 @@ export const translateLlm: NodeTypeDef = {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
       }
     }
-    for (const k of ['temperature', 'maxTokens', 'waitK', 'historyMax', 'historyCharBudget', 'logprobThreshold', 'noRepeatNgramSize', 'timeoutMs'] as const) {
+    for (const k of ['temperature', 'maxTokens', 'waitK', 'minIntervalMs', 'historyMax', 'historyCharBudget', 'logprobThreshold', 'noRepeatNgramSize', 'timeoutMs'] as const) {
       if (p[k] !== undefined && (typeof p[k] !== 'number' || Number.isNaN(p[k]))) {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser número` });
       }
+    }
+    if (p.minIntervalMs !== undefined && (typeof p.minIntervalMs !== 'number' || p.minIntervalMs < 0)) {
+      errs.push({ path: 'params.minIntervalMs', code: 'INVALID_PARAM', message: 'minIntervalMs deve ser número >= 0' });
     }
     if (p.enableThinking !== undefined && typeof p.enableThinking !== 'boolean') {
       errs.push({ path: 'params.enableThinking', code: 'INVALID_PARAM', message: 'enableThinking deve ser boolean' });
@@ -222,10 +230,12 @@ export const translateLlm: NodeTypeDef = {
     const rawSourceLang = String(ctx.params.sourceLanguage ?? '').trim();
     const rawTargetLang = String(ctx.params.targetLanguage ?? '').trim() || 'Portuguese';
 
-    const temperature = (ctx.params.temperature as number | undefined) ?? (adapter === 'hymt' ? 0.7 : 0.1);
+    const temperature = (ctx.params.temperature as number | undefined) ?? 0.0;
     const maxTokensCap = (ctx.params.maxTokens as number | undefined) ?? 256;
     const enableThinking = (ctx.params.enableThinking as boolean | undefined) ?? false;
     const waitK = (ctx.params.waitK as number | undefined) ?? 3;
+    // Sem isto, cada parcial do ASR (a cada ~100-300 ms) vira uma chamada de LLM.
+    const minIntervalMs = (ctx.params.minIntervalMs as number | undefined) ?? 350;
     const historyMax = (ctx.params.historyMax as number | undefined) ?? 5;
     const historyCharBudget = (ctx.params.historyCharBudget as number | undefined) ?? 3000;
     const logprobThreshold = (ctx.params.logprobThreshold as number | undefined) ?? 0.45;
@@ -447,6 +457,17 @@ export const translateLlm: NodeTypeDef = {
     }
 
     let streamPumpRunning = false;
+    let lastPartialCallAt = 0;
+
+    /** Dorme, mas acorda na hora se o run for abortado. */
+    function sleepAbortable(ms: number): Promise<void> {
+      return new Promise((resolve) => {
+        if (ctx.signal.aborted) { resolve(); return; }
+        const done = () => { clearTimeout(t); ctx.signal.removeEventListener('abort', done); resolve(); };
+        const t = setTimeout(done, ms);
+        ctx.signal.addEventListener('abort', done, { once: true });
+      });
+    }
 
     /** Se o texto acumulado do ASR já tem frase fechada por (. ? !) seguida de mais texto, separa para fechar em balão próprio. */
     function extractCompletedSentence(slice: string): { done: string; rest: string; consumed: number } | null {
@@ -496,6 +517,15 @@ export const translateLlm: NodeTypeDef = {
       streamPumpRunning = true;
       try {
         while (pendingPartial && !ctx.signal.aborted) {
+          // Coalesce: parciais que chegam durante a espera sobrescrevem pendingPartial,
+          // então uma pausa curta troca N chamadas de LLM por 1 com o texto mais novo.
+          if (minIntervalMs > 0 && lastPartialCallAt !== 0) {
+            const wait = minIntervalMs - (Date.now() - lastPartialCallAt);
+            if (wait > 0) {
+              await sleepAbortable(wait);
+              if (!pendingPartial || ctx.signal.aborted) break;
+            }
+          }
           const next = pendingPartial;
           pendingPartial = null;
           if (committedSourceOffset > next.text.length) committedSourceOffset = 0;
@@ -508,6 +538,7 @@ export const translateLlm: NodeTypeDef = {
             activeSlice = next.text.slice(committedSourceOffset).trimStart();
           }
           if (activeSlice && (countWords(activeSlice) >= waitK || /[.!?,;:]$/.test(activeSlice))) {
+            lastPartialCallAt = Date.now();
             await runStreamPartial(activeSlice, next.msg.meta);
           }
         }

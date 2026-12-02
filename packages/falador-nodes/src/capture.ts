@@ -39,7 +39,7 @@ async function ownAudioPids(explicit?: string): Promise<number[]> {
   }
   try {
     const { stdout } = await promisify(execFile)('pgrep', [
-      '-f', 'services/(sts-sidecar|omni-sidecar)\\.py|mlx_audio/server\\.py|omlx serve|/afplay |/ffplay ',
+      '-f', 'services/(sts-sidecar|omni-sidecar)\\.py|mlx_audio/server\\.py|omlx serve|/afplay |/ffplay |/play-pcm ',
     ]);
     return stdout.split(/[\s,]+/).map((n: string): number => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0);
   } catch {
@@ -146,7 +146,7 @@ export const captureInput: NodeTypeDef = {
         // Nomes são resolvidos DENTRO do SCK, no momento do filtro — pega processo que subir depois.
         // Sem "python" genérico: PIDs vêm dos argumentos exatos dos nossos serviços;
         // afplay/ffplay são efêmeros e são resolvidos por nome dentro do SCK.
-        const excludeNames = String(ctx.params.excludeNames ?? 'afplay,ffplay,omlx')
+        const excludeNames = String(ctx.params.excludeNames ?? 'afplay,ffplay,play-pcm,omlx')
           .split(/[\s,]+/).map((s: string) => s.trim().toLowerCase()).filter(Boolean);
         const excludeArgs = backend === 'sck'
           ? [
