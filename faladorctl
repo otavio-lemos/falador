@@ -39,7 +39,7 @@ OMLX_KEY_ARG=""
 # Nota: NÃO passar --model-dir para o omlx se ~/.omlx/settings.json já existir, pois o omlx
 # persiste flags de CLI por cima do settings.json (apagando model_dirs como ~/.lmstudio/models).
 ASR_MODEL="${FALADOR_ASR_MODEL:-$SNAP_NEMOTRON_ASR}"
-ASR_DELAY_MS="${FALADOR_ASR_DELAY_MS:-560}"
+ASR_DELAY_MS="${FALADOR_ASR_DELAY_MS:-320}"
 TTS_MODEL="${FALADOR_TTS_MODEL:-${SNAP_KOKORO:-$SNAP_LFM3_AUDIO}}"
 OMNI_MODEL="${FALADOR_OMNI_MODEL:-$SNAP_LFM3_OMNI}"
 

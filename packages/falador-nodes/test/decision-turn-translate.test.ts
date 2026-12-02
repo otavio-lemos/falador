@@ -384,9 +384,14 @@ describe('translate.llm', () => {
       assert.equal(bodies.length, 1);
       // 4 palavras -> passe 2 (LocalAgreement-2 commita 'olá meu', segura 'amigo' no draft por logprob baixo)
       await node.onInput('in_stream', { seq: 3, ts: 3, payload: { text: 'hello my dear friend', final: false } } as any);
-      await waitFor(() => ctx._emitted.filter((e) => e.port === 'out_stream').length >= 2, 2000);
+      await waitFor(
+        () => ctx._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.committed === 'olá meu'),
+        2000,
+      );
       assert.equal(bodies.length, 2);
-      const secondEmit = ctx._emitted.filter((e) => e.port === 'out_stream')[1]?.payload as any;
+      const secondEmit = ctx._emitted.find(
+        (e) => e.port === 'out_stream' && (e.payload as any)?.committed === 'olá meu',
+      )?.payload as any;
       assert.equal(secondEmit.committed, 'olá meu');
       assert.equal(secondEmit.draft, 'amigo');
       // final igual ao último passe concluído: reaproveita sem nova chamada HTTP e emite out_stream(final:true)
@@ -583,6 +588,51 @@ describe('translate.llm', () => {
 
       assert.equal(bodies.length, 1, 'deveria aguardar e reutilizar a chamada em voo sem abrir segunda requisição');
       assert.ok(ctx._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true && (e.payload as any)?.text === 'tradução em voo'));
+      await node.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('in_stream: emite deltas parciais em out_stream e onCaption durante onToken antes do fim do SSE', async () => {
+    let streamClosed = false;
+    let release: (() => void) | null = null;
+    const captions: Array<{ text: string; final: boolean; trace?: unknown }> = [];
+    const srv = await httpServer((_req, _body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"Olá"}}]}\n\n');
+      setTimeout(() => {
+        res.write('data: {"choices":[{"delta":{"content":" mundo"}}]}\n\n');
+      }, 20);
+      release = () => {
+        streamClosed = true;
+        res.write('data: [DONE]\n\n');
+        res.end();
+      };
+    });
+    try {
+      const ctx = makeCtx(
+        { baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', waitK: 3, minIntervalMs: 0 },
+        { __onCaption: (ev: { text: string; final: boolean; trace?: unknown }) => captions.push(ev) },
+      );
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      await node.onInput('in_stream', {
+        seq: 1,
+        ts: 1,
+        payload: { text: 'hello world today', final: false },
+        meta: { trace: { turnId: 't-stream' } },
+      } as any);
+
+      await waitFor(() => captions.some((c) => c.text === 'Olá mundo' && c.final === false), 2000);
+      assert.equal(streamClosed, false, 'deve emitir antes do fim do stream SSE');
+
+      const outStreams = ctx._emitted.filter((e) => e.port === 'out_stream').map((e) => e.payload as any);
+      assert.ok(outStreams.some((p) => p.text === 'Olá' && p.final === false), 'deve emitir out_stream parcial "Olá"');
+      assert.ok(outStreams.some((p) => p.text === 'Olá mundo' && p.final === false), 'deve emitir out_stream parcial "Olá mundo"');
+      assert.ok(captions.some((c) => c.text === 'Olá' && c.final === false), 'deve emitir onCaption parcial "Olá"');
+      assert.ok(captions.some((c) => c.text === 'Olá mundo' && c.final === false), 'deve emitir onCaption parcial "Olá mundo"');
+
+      release!();
+      await delay(50);
       await node.stop('done');
     } finally { await srv.close(); }
   });

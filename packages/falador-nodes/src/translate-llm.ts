@@ -592,11 +592,31 @@ export const translateLlm: NodeTypeDef = {
       const onRunAbort = () => ctrl.abort();
       ctx.signal.addEventListener('abort', onRunAbort, { once: true });
 
+      let lastEmittedTokenText = '';
       try {
         const res = await callOmlxStream(
           userText,
           true,
-          () => {},
+          (acc, t0, tLlmTtftMs) => {
+            if (ctrl.signal.aborted || inFlightInterrupted) return;
+            const clean = sanitizeTranslation(acc);
+            if (!clean || clean === lastEmittedTokenText) return;
+            lastEmittedTokenText = clean;
+            const tokenDraft = prevCommitted.length > 0 && clean.toLowerCase().startsWith(prevCommitted.toLowerCase())
+              ? clean.slice(prevCommitted.length).trimStart()
+              : (prevCommitted ? '' : clean);
+            const tokenMeta = {
+              ...meta,
+              ...inheritTrace({ meta }, { tLlmTtftMs }),
+              ttftMs: t0,
+            };
+            void ctx.emit(
+              'out_stream',
+              { text: clean, committed: prevCommitted, draft: tokenDraft, final: false },
+              { meta: tokenMeta },
+            );
+            try { onCaption?.({ text: clean, final: false, trace: tokenMeta.trace }); } catch { /* callback do host */ }
+          },
           ctrl.signal,
           Math.min(160, dynamicMaxTokens(userText, maxTokensCap)),
         );
@@ -626,7 +646,7 @@ export const translateLlm: NodeTypeDef = {
           { text: display, committed, draft, final: false },
           { meta: outMeta },
         );
-        // Caption é responsabilidade do out.speech
+        try { onCaption?.({ text: display, final: false, trace: outMeta.trace }); } catch { /* callback do host */ }
       } finally {
         ctx.signal.removeEventListener('abort', onRunAbort);
         if (inFlightCtrl === ctrl) {

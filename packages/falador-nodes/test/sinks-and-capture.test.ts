@@ -119,7 +119,7 @@ describe('out.speech', () => {
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
 
-    const partial = 'This is a fairly long translated sentence without any punctuation yet';
+    const partial = 'This is a translated sentence without punctuation';
     await node.onInput('in_stream', { seq: 1, ts: 1, payload: { text: partial, committed: partial, draft: '', final: false } } as any);
     await delay(80);
     assert.deepEqual(spoken, [], 'sem pontuação não deveria falar 5 palavras soltas');
@@ -686,6 +686,93 @@ describe('out.speech', () => {
     assert.deepEqual(ttsTexts, ['falando ao vivo', 'voltou a falar']);
     assert.equal(unsubCalled, 1, 'stop() deve desregistrar o listener de mute');
     assert.equal(listeners.size, 0);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('in_stream: parcial sem committed emite onCaption imediatamente sem disparar TTS', async () => {
+    const ttsBodies: unknown[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsBodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+
+    const captions: Array<{ text: string; final: boolean; trace?: unknown }> = [];
+    const ctx = makeCtx(
+      { ttsUrl: `http://127.0.0.1:${port}` },
+      { __onCaption: (c: { text: string; final: boolean; trace?: unknown }) => captions.push(c) },
+    );
+    const node = outSpeech.create(ctx) as NodeRuntime;
+    await node.start();
+
+    await node.onInput('in_stream', {
+      seq: 1,
+      ts: 1,
+      payload: { text: 'Olá', draft: 'Olá', final: false },
+      meta: { trace: { turnId: 't1' } },
+    } as any);
+    await node.onInput('in_stream', {
+      seq: 2,
+      ts: 2,
+      payload: { text: 'Olá mundo', draft: 'Olá mundo', final: false },
+      meta: { trace: { turnId: 't1' } },
+    } as any);
+    await delay(60);
+
+    assert.deepEqual(captions, [
+      { text: 'Olá', final: false, trace: { turnId: 't1' } },
+      { text: 'Olá mundo', final: false, trace: { turnId: 't1' } },
+    ]);
+    assert.equal(ttsBodies.length, 0, 'não deve sintetizar/tocar áudio sem committed');
+
+    await node.stop('done');
+    srv.close();
+  });
+
+  test('in_stream: drainCommittedClause fatia ao acumular >= 8 palavras sem pontuação', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-8w-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const spoken: string[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        spoken.push(JSON.parse(body).text);
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+
+    const ctx = makeCtx({
+      ttsUrl: `http://127.0.0.1:${port}`,
+      player: fakePlayer,
+      targetLanguage: 'English',
+    });
+    const node = outSpeech.create(ctx) as NodeRuntime;
+    await node.start();
+
+    const eightWords = 'One two three four five six seven eight';
+    await node.onInput('in_stream', {
+      seq: 1,
+      ts: 1,
+      payload: { text: eightWords, committed: eightWords, draft: '', final: false },
+    } as any);
+    await waitFor(() => spoken.length >= 1, 2000);
+    assert.deepEqual(spoken, [eightWords]);
+
+    await node.stop('done');
+    srv.close();
     rmSync(dir, { recursive: true, force: true });
   });
 });

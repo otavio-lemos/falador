@@ -482,7 +482,7 @@ export const outSpeech: NodeTypeDef = {
       }
       if (cut > 0) return joined.slice(0, cut).trim().split(/\s+/).filter(Boolean);
       // Sem pontuação estável ainda: só fatia quando já acumulou texto demais para esperar.
-      if (unspokenWords.length >= 12) return unspokenWords;
+      if (unspokenWords.length >= 8) return unspokenWords;
       return null;
     }
 
@@ -542,8 +542,12 @@ export const outSpeech: NodeTypeDef = {
           return;
         }
 
-        // Em in_stream, ignora parciais mutáveis (sem committed), mas fala
-        // cláusulas já estabilizadas em `committed` (LocalAgreement-2 do translate.llm).
+        // Em in_stream, atualiza a legenda palavra-por-palavra imediatamente,
+        // mas só sintetiza áudio para cláusulas estabilizadas em `committed`.
+        const preview = pl.text.trim();
+        if (port === 'in_stream' && preview) {
+          try { onCaption?.({ text: preview, final: false, trace: msg.meta?.trace }); } catch { /* noop */ }
+        }
         const committed = typeof (msg.payload as { committed?: unknown } | null)?.committed === 'string'
           ? String((msg.payload as { committed: string }).committed).trim()
           : '';
