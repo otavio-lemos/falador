@@ -283,7 +283,7 @@ describe('out.speech', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('in_stream: ignora parciais mutáveis (final: false) e fala apenas sentenças fechadas (final: true)', async () => {
+  test('in_stream: ignora parciais mutáveis (final: false sem committed) e fala cláusulas estabilizadas + sentença final', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'falador-out-clause-'));
     const fakePlayer = join(dir, 'play.sh');
     writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
@@ -308,13 +308,19 @@ describe('out.speech', () => {
     await node.onInput('in_stream', {
       seq: 1,
       ts: 1,
-      payload: { text: 'Olá tudo bem com você?', committed: 'Olá tudo bem com você?', final: false },
+      payload: { text: 'Olá tudo bem', final: false },
     } as any);
     await delay(60);
-    assert.equal(ttsBodies.length, 0, 'final: false não deve disparar TTS prematuro');
+    assert.equal(ttsBodies.length, 0, 'parcial mutável sem committed não deve disparar TTS');
     await node.onInput('in_stream', {
       seq: 2,
       ts: 2,
+      payload: { text: 'Olá tudo bem com você? Agora vamos', committed: 'Olá tudo bem com você?', final: false },
+    } as any);
+    await waitFor(() => ttsBodies.length >= 1, 2000);
+    await node.onInput('in_stream', {
+      seq: 3,
+      ts: 3,
       payload: { text: 'Olá tudo bem com você? Agora vamos continuar.', final: true },
     } as any);
     await waitFor(() => ttsBodies.length >= 2, 2000);
@@ -554,7 +560,7 @@ describe('out.speech', () => {
     const fakePlayer = join(dir, 'play.sh');
     writeFileSync(
       fakePlayer,
-      `#!/bin/sh\nif [ ! -f "${pidFile}" ]; then\n  echo $$ > "${pidFile}"\n  sleep 30\n  exit 0\nfi\ncat > /dev/null\necho ok >> "${playedCountFile}"\nexit 0\n`,
+      `#!/bin/sh\nif [ ! -f "${pidFile}" ]; then\n  echo $$ > "${pidFile}"\n  sleep 30\n  exit 0\nfi\ndd bs=4800 count=1 of=/dev/null 2>/dev/null\necho ok >> "${playedCountFile}"\ncat > /dev/null\nexit 0\n`,
       { mode: 0o755 },
     );
     chmodSync(fakePlayer, 0o755);

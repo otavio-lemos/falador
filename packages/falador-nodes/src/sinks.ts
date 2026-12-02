@@ -89,6 +89,8 @@ export const outSpeech: NodeTypeDef = {
     let clearGen = -1;
     let activeCtrl: AbortController | null = null;
     let activeChild: ChildProcess | null = null;
+    let activeChildSr = 0;
+    let activeChildExit: Promise<void> = Promise.resolve();
     let spokenWords: string[] = [];
     const recentClauses: Array<{ norm: string; words: string[]; ts: number }> = [];
 
@@ -162,57 +164,66 @@ export const outSpeech: NodeTypeDef = {
       if (ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) return;
 
       const sr = Number(res.headers.get('x-sample-rate')) || sampleRateHz;
-      const args = ['-f', 's16le', '-ar', String(sr), '-ch_layout', 'mono', '-nodisp', '-autoexit', '-loglevel', 'error'];
-      if (playbackRate !== 1) args.push('-af', `atempo=${playbackRate}`);
-      args.push('-');
       ctx.log('info', `fala: "${item.text.slice(0, 80)}" (streaming ${sr} Hz)`);
 
       const tPlay = Date.now();
       let bytes = 0;
       let captioned = false;
       try {
-        await new Promise<void>((resolve, reject) => {
+        if (activeChild && (activeChildSr !== sr || !activeChild.stdin || activeChild.stdin.destroyed || activeChild.exitCode !== null)) {
+          const old = activeChild;
+          const oldExit = activeChildExit;
+          activeChild = null;
+          activeChildSr = 0;
+          try { old.stdin?.end(); } catch { /* ignore */ }
+          await Promise.race([oldExit, new Promise<void>((r) => setTimeout(r, 1000))]);
+        }
+        if (!activeChild) {
+          const args = ['-f', 's16le', '-ar', String(sr), '-ch_layout', 'mono', '-nodisp', '-autoexit', '-loglevel', 'error'];
+          if (playbackRate !== 1) args.push('-af', `atempo=${playbackRate}`);
+          args.push('-');
           const p = spawn(player, args, { stdio: ['pipe', 'ignore', 'ignore'] });
           activeChild = p;
-          p.on('error', (err) => {
-            if (activeChild === p) activeChild = null;
-            reject(err);
-          });
-          p.on('close', () => {
-            if (activeChild === p) activeChild = null;
-            resolve();
-          });
+          activeChildSr = sr;
           p.stdin?.on('error', () => { /* ffplay morto antes do fim do pipe (barge-in) */ });
-
-          const reader = res.body!.getReader();
-          void (async () => {
-            try {
-              while (true) {
-                if (item.gen !== generation || ctx.signal.aborted || isAudioMuted?.() === true) {
-                  await reader.cancel().catch(() => {});
-                  try { p.kill('SIGKILL'); } catch { /* ignore */ }
-                  break;
-                }
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (value && value.byteLength > 0 && p.stdin && !p.stdin.destroyed) {
-                  bytes += value.byteLength;
-                  if (!captioned && item.gen === generation && !ctx.signal.aborted) {
-                    captioned = true;
-                    try { onCaption?.({ text: item.text, final: true, trace: item.trace }); } catch { /* noop */ }
-                  }
-                  if (!p.stdin.write(value)) {
-                    await new Promise<void>((r) => p.stdin!.once('drain', r));
-                  }
-                }
+          activeChildExit = new Promise<void>((resolve) => {
+            p.on('error', () => {
+              if (activeChild === p) { activeChild = null; activeChildSr = 0; }
+              resolve();
+            });
+            p.on('close', () => {
+              if (activeChild === p) { activeChild = null; activeChildSr = 0; }
+              resolve();
+            });
+          });
+        }
+        const p = activeChild;
+        const reader = res.body!.getReader();
+        try {
+          while (true) {
+            if (item.gen !== generation || ctx.signal.aborted || isAudioMuted?.() === true) {
+              await reader.cancel().catch(() => {});
+              if (activeChild === p) {
+                activeChild = null;
+                activeChildSr = 0;
+                try { p.kill('SIGKILL'); } catch { /* ignore */ }
               }
-            } catch { /* stream abortado */ } finally {
-              if (p.stdin && !p.stdin.destroyed) {
-                try { p.stdin.end(); } catch { /* ignore */ }
+              break;
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0 && p.stdin && !p.stdin.destroyed) {
+              bytes += value.byteLength;
+              if (!captioned && item.gen === generation && !ctx.signal.aborted) {
+                captioned = true;
+                try { onCaption?.({ text: item.text, final: true, trace: item.trace }); } catch { /* noop */ }
+              }
+              if (!p.stdin.write(value)) {
+                await new Promise<void>((r) => p.stdin!.once('drain', r));
               }
             }
-          })();
-        });
+          }
+        } catch { /* stream abortado */ }
 
         if (item.gen === generation && bytes > 0) {
           ctx.metrics.timer('out.speech.ttft.ms', tPlay - tTts);
@@ -433,8 +444,21 @@ export const outSpeech: NodeTypeDef = {
           return;
         }
 
-        // Em in_stream, não sintetizar parciais mutáveis (final: false):
-        // translate.llm já fecha sentença por sentença em tempo real com final: true.
+        // Em in_stream, ignora parciais mutáveis (sem committed), mas fala
+        // cláusulas já estabilizadas em `committed` (LocalAgreement-2 do translate.llm).
+        const committed = typeof (msg.payload as { committed?: unknown } | null)?.committed === 'string'
+          ? String((msg.payload as { committed: string }).committed).trim()
+          : '';
+        if (!committed) return;
+        const metaLang = typeof (msg.meta as { targetLanguage?: unknown } | undefined)?.targetLanguage === 'string'
+          ? String((msg.meta as { targetLanguage?: unknown }).targetLanguage).trim()
+          : '';
+        const newWords = alignNewWords(committed, false);
+        const clauseWords = drainCommittedClause(newWords);
+        if (clauseWords && clauseWords.length > 0) {
+          spokenWords = [...spokenWords, ...clauseWords];
+          recordAndSpeak(clauseWords.join(' '), msg.meta?.trace, metaLang || undefined);
+        }
         return;
       },
       async stop() {
@@ -447,6 +471,17 @@ export const outSpeech: NodeTypeDef = {
         speakQueue.length = 0;
         pending = 0;
         await speakPump.catch(() => {});
+        if (activeChild) {
+          const p = activeChild;
+          const exitP = activeChildExit;
+          activeChild = null;
+          activeChildSr = 0;
+          try { p.stdin?.end(); } catch { /* ignore */ }
+          await Promise.race([
+            exitP,
+            new Promise<void>((r) => setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } r(); }, 2000)),
+          ]);
+        }
       },
       onControl(c: ControlMsg) {
         if (c.kind === 'interrupt' || c.kind === 'cancel') {

@@ -915,7 +915,7 @@ export function LiveView({
       if (ev.type !== 'node_error' || ev.code !== 'log_info') continue;
       const text = String(ev.message ?? '').trim();
       if (!text) continue;
-      const isCaptionSpeak = type === 'out.speech' && (text.startsWith('fala:') || text.startsWith('playback ok'));
+      const isCaptionSpeak = type === 'out.speech' && text.startsWith('fala:');
       if (type !== 'tts.sts' && type !== 'sink.playback' && !isCaptionSpeak) continue;
       const isTts = type === 'tts.sts' || text.startsWith('fala:');
       items.push({
