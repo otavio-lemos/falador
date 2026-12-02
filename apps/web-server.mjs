@@ -14,7 +14,7 @@
 //   POST /api/context/doc            → indexa .md/.txt/.pdf/.yaml/.yml/.json com chunks BM25
 //   estático: serve apps/web/dist (build) — um único processo para tudo.
 // Executa APENAS local (127.0.0.1). Nada de rede externa (exceto webhook opt-in explícito).
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer, get as httpGet, request as httpRequest } from 'node:http';
 import { connect as netConnect } from 'node:net';
 import { appendFileSync, readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, lstatSync } from 'node:fs';
@@ -23,10 +23,85 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { chunkDocument } from '../packages/falador-nodes/src/context-store.ts';
+import { findLocalModelSnapshot } from '../packages/falador-nodes/src/asr-transcript.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'packages/falador-cli/run-flow.mjs');
 const PTY_BRIDGE = join(ROOT, 'services/pty-bridge.py');
+const MODEL_CAPS = join(ROOT, 'services/model-caps.py');
+const VENV_PY = join(ROOT, '.venv', 'bin', 'python');
+
+// Capacidade "faz streaming" por modelo, lida da própria classe no mlx-audio
+// (implementa create_streaming_session). Cacheado: o script é Python e não roda a cada poll.
+let modelCapsCache = { at: 0, data: {} };
+function readModelCaps() {
+  if (Date.now() - modelCapsCache.at < 10 * 60 * 1000) return modelCapsCache.data;
+  try {
+    const out = spawnSync(VENV_PY, [MODEL_CAPS], { encoding: 'utf8', timeout: 60_000 });
+    const data = JSON.parse(out.stdout || '{}');
+    modelCapsCache = { at: Date.now(), data: typeof data === 'object' && data ? data : {} };
+  } catch {
+    modelCapsCache = { at: Date.now(), data: {} };
+  }
+  return modelCapsCache.data;
+}
+
+const TRANSLATION_NAME_RE = /translategemma|hy-mt|nllb|seamless|madlad|tower/i;
+let translationCapsCache = { at: 0, ids: [] };
+function readTranslationModels(omlxIds, cacheIds) {
+  if (Date.now() - translationCapsCache.at >= 10 * 60 * 1000) {
+    const detected = new Set();
+    const hubDir = join(process.env.HOME ?? '', '.cache', 'huggingface', 'hub');
+    if (existsSync(hubDir)) {
+      for (const dir of readdirSync(hubDir)) {
+        if (!dir.startsWith('models--')) continue;
+        const id = dir.replace(/^models--/, '').replace(/--/g, '/');
+        if (TRANSLATION_NAME_RE.test(id)) {
+          detected.add(id);
+          continue;
+        }
+        const snapsDir = join(hubDir, dir, 'snapshots');
+        if (!existsSync(snapsDir)) continue;
+        try {
+          for (const snap of readdirSync(snapsDir)) {
+            const sp = join(snapsDir, snap);
+            const readme = join(sp, 'README.md');
+            if (existsSync(readme)) {
+              const head = readFileSync(readme, 'utf8').slice(0, 2000);
+              if (/pipeline_tag:\s*translation\b/i.test(head) || /^\s*-\s*translation\s*$/im.test(head)) {
+                detected.add(id);
+                break;
+              }
+            }
+            const jinja = join(sp, 'chat_template.jinja');
+            if (existsSync(jinja) && /source_lang_code/.test(readFileSync(jinja, 'utf8'))) {
+              detected.add(id);
+              break;
+            }
+            const cfgPath = join(sp, 'config.json');
+            if (existsSync(cfgPath)) {
+              const cfg = readFileSync(cfgPath, 'utf8');
+              if (/M2M100|Nllb|SeamlessM4T/i.test(cfg)) {
+                detected.add(id);
+                break;
+              }
+            }
+          }
+        } catch { /* ignora snapshot inacessível */ }
+      }
+    }
+    translationCapsCache = { at: Date.now(), ids: [...detected] };
+  }
+  const byShort = new Set(translationCapsCache.ids.map((id) => id.split('/').pop()?.toLowerCase()));
+  const out = new Set();
+  for (const id of [...omlxIds, ...cacheIds]) {
+    const tail = id.split('/').pop()?.split('--').pop()?.toLowerCase() ?? '';
+    if (TRANSLATION_NAME_RE.test(id) || translationCapsCache.ids.includes(id) || (tail && byShort.has(tail))) {
+      out.add(id);
+    }
+  }
+  return [...out];
+}
 const PTY_BUFFER_MAX_BYTES = 64 * 1024;
 const FLOWS_DIR = process.env.FALADOR_FLOWS_DIR || join(ROOT, 'apps/tui/flows');
 const DIST = join(ROOT, 'apps/web/dist');
@@ -271,6 +346,7 @@ function createPtySession({ cols, rows, cwd } = {}) {
       }
       session.clients.clear();
     }
+    setTimeout(() => ptySessions.delete(id), 60_000).unref?.();
   });
 
   return session;
@@ -397,7 +473,7 @@ async function extractPoints(text) {
 // PDF → texto via pdftotext (poppler, já instalado) — zero dependência nova
 function pdfToText(buf) {
   return new Promise((resolve) => {
-    const tmp = join(tmpdir(), `falador-doc-${Date.now()}.pdf`);
+    const tmp = join(tmpdir(), `falador-doc-${randomUUID()}.pdf`);
     writeFileSync(tmp, buf);
     const child = spawn('pdftotext', [tmp, '-'], { stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
@@ -599,7 +675,7 @@ function classifyFlowTranscriptionSinks(flow) {
   const asrIds = new Set((flow?.nodes ?? []).filter((n) => String(n.type ?? '').startsWith('asr')).map((n) => n.id));
   const transcription = new Set();
   for (const n of flow?.nodes ?? []) {
-    if (n.type !== 'sink.captions') continue;
+    if (n.type !== 'out.speech') continue;
     const edge = (flow?.edges ?? []).find((e) => String(e.to ?? '').split('.')[0] === n.id);
     const src = edge ? String(edge.from ?? '').split('.')[0] : '';
     if (asrIds.has(src)) transcription.add(n.id);
@@ -649,11 +725,28 @@ function json(res, code, body, extraHeaders = {}) {
   res.end(data);
 }
 
-function readBody(req) {
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    let total = 0;
+    let aborted = false;
+    req.on('data', (c) => {
+      if (aborted) return;
+      total += c.length;
+      if (total > maxBytes) {
+        aborted = true;
+        const err = new Error(`corpo excede o limite de ${maxBytes} bytes`);
+        err.statusCode = 413;
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(c);
+    });
     req.on('end', () => {
+      if (aborted) return;
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}')); }
       catch (e) {
         // JSON inválido é erro do CLIENTE (400), não do servidor (500)
@@ -661,7 +754,7 @@ function readBody(req) {
         reject(e);
       }
     });
-    req.on('error', reject);
+    req.on('error', (e) => { if (!aborted) reject(e); });
   });
 }
 
@@ -954,7 +1047,8 @@ function startRun(flow, runSeconds, flowName, testMode) {
   return { sse: sses, pid: child.pid };
 }
 
-async function handleApi(req, res, pathname) {
+async function handleApi(req, res, pathname, opts = {}) {
+  const spawnSvc = opts.spawnFn ?? spawn;
   if (pathname === '/api/catalog') {
     const child = spawn('node', [CLI, '--catalog'], { stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
@@ -973,41 +1067,140 @@ async function handleApi(req, res, pathname) {
     return json(res, 200, { flows }), true;
   }
   if (pathname === '/api/services/status' && req.method === 'GET') {
-    const [asr, omlx, tts, omni, splash] = await Promise.all([
+    const fetchJsonQuick = (url) => new Promise((resolve) => {
+      const req2 = httpGet(url, { timeout: 1500 }, (r) => {
+        let out = '';
+        r.on('data', (d) => (out += d));
+        r.on('end', () => {
+          try { resolve(r.statusCode && r.statusCode < 400 ? JSON.parse(out) : null); }
+          catch { resolve(null); }
+        });
+      });
+      req2.on('error', () => resolve(null));
+      req2.on('timeout', () => { req2.destroy(); resolve(null); });
+    });
+    const [asr, omlx, ttsHealth, omniHealth, splash] = await Promise.all([
       probeTcpOk(getAsrUrl()),
       probeHttpOk(`${getOmlxUrl()}/v1/models`),
-      probeHttpOk(`${getTtsUrl()}/health`),
-      probeHttpOk(`${getOmniUrl()}/health`),
+      fetchJsonQuick(`${getTtsUrl()}/health`),
+      fetchJsonQuick(`${getOmniUrl()}/health`),
       probeTcpOk(getSplashUrl()),
     ]);
-    return json(res, 200, { services: { web: true, asr, omlx, tts, omni, splash }, ts: Date.now() }, { 'Cache-Control': 'no-store' }), true;
+    const tts = ttsHealth !== null && ttsHealth?.ready !== false;
+    const omni = omniHealth !== null && omniHealth?.ready !== false;
+    return json(
+      res,
+      200,
+      {
+        services: { web: true, asr, omlx, tts, omni, splash },
+        loadedModels: {
+          tts: typeof ttsHealth?.model === 'string' ? ttsHealth.model : null,
+          omni: typeof omniHealth?.model === 'string' ? omniHealth.model : null,
+        },
+        ts: Date.now(),
+      },
+      { 'Cache-Control': 'no-store' },
+    ), true;
   }
+const ALLOWED_SERVICES = new Set(['omlx', 'asr', 'tts', 'omni', 'splash']);
+
+function parseServiceNames(raw) {
+  if (!Array.isArray(raw)) return { names: [], invalid: [] };
+  const filtered = raw.filter((s) => typeof s === 'string' && s !== 'web');
+  const invalid = filtered.filter((s) => !ALLOWED_SERVICES.has(s));
+  return { names: filtered, invalid };
+}
+
   if (pathname === '/api/services/start' && req.method === 'POST') {
+    const body = await readBody(req);
     try {
-      const body = await readBody(req).catch(() => ({}));
       // NUNCA chamar faladorctl sem nomes: "stop" sem args mata TODOS (incl. o próprio web :8787).
       // 'web' é o host — nunca é gerenciado por aqui.
-      const names = Array.isArray(body?.services)
-        ? body.services.filter((s) => typeof s === 'string' && s !== 'web')
-        : [];
+      const { names, invalid } = parseServiceNames(body?.services);
+      if (invalid.length > 0) {
+        return json(res, 400, { ok: false, error: `serviço inválido: ${invalid.join(', ')}` }), true;
+      }
       if (!names.length) return json(res, 200, { ok: true, started: false, services: [] }), true;
-      const child = spawn('bash', ['-c', `FALADOR_SKIP_BUILD=1 ./faladorctl start ${names.join(' ')}`], {
-        cwd: ROOT, detached: true, stdio: 'ignore',
+
+      const requestedModels = body?.models && typeof body.models === 'object' ? body.models : {};
+      const resolvedEnv = { ...process.env };
+      const resolvedModels = {};
+      const toRestart = [];
+
+      const fetchJsonQuick = (url) => new Promise((resolve) => {
+        const req2 = httpGet(url, { timeout: 1500 }, (r) => {
+          let out = '';
+          r.on('data', (d) => (out += d));
+          r.on('end', () => {
+            try { resolve(r.statusCode && r.statusCode < 400 ? JSON.parse(out) : null); }
+            catch { resolve(null); }
+          });
+        });
+        req2.on('error', () => resolve(null));
+        req2.on('timeout', () => { req2.destroy(); resolve(null); });
       });
-      child.unref();
-      return json(res, 200, { ok: true, started: true, services: names }), true;
+
+      const envKeyBySvc = { asr: 'FALADOR_ASR_MODEL', tts: 'FALADOR_TTS_MODEL', omni: 'FALADOR_OMNI_MODEL' };
+      for (const svc of ['asr', 'tts', 'omni']) {
+        if (!names.includes(svc)) continue;
+        const reqModel = typeof requestedModels[svc] === 'string' ? requestedModels[svc].trim() : '';
+        if (!reqModel) continue;
+        const resolved = findLocalModelSnapshot(reqModel);
+        if (!resolved) {
+          return json(res, 400, {
+            ok: false,
+            error: `Modelo '${reqModel}' selecionado na tela para '${svc}' não foi encontrado localmente (sem fallback).`,
+          }), true;
+        }
+        resolvedEnv[envKeyBySvc[svc]] = resolved;
+        resolvedModels[svc] = resolved;
+        if (svc === 'tts' || svc === 'omni') {
+          const base = svc === 'tts' ? getTtsUrl() : getOmniUrl();
+          const h = await fetchJsonQuick(`${base}/health`);
+          if (h && typeof h.model === 'string' && h.model !== resolved) {
+            toRestart.push(svc);
+          }
+        } else if (svc === 'asr') {
+          const asrHttp = getAsrUrl().replace(/^ws:/, 'http:').replace(/\/v1\/realtime\/?$/, '');
+          const m = await fetchJsonQuick(`${asrHttp}/v1/models`);
+          const loadedIds = Array.isArray(m?.data) ? m.data.map((x) => x.id).filter(Boolean) : [];
+          if (loadedIds.length > 0 && !loadedIds.some((id) => id === resolved || id === reqModel || id.endsWith(`/${reqModel}`) || resolved.endsWith(`/${id}`))) {
+            toRestart.push('asr');
+          }
+        }
+      }
+
+      if (toRestart.length > 0) {
+        const stopChild = spawnSvc('./faladorctl', ['stop', ...toRestart], {
+          cwd: ROOT, detached: true, stdio: 'ignore', env: resolvedEnv,
+        });
+        stopChild.on('exit', () => {
+          const startChild = spawnSvc('./faladorctl', ['start', ...names], {
+            cwd: ROOT, detached: true, stdio: 'ignore', env: { ...resolvedEnv, FALADOR_SKIP_BUILD: '1' },
+          });
+          startChild.unref?.();
+        });
+        stopChild.unref?.();
+      } else {
+        const child = spawnSvc('./faladorctl', ['start', ...names], {
+          cwd: ROOT, detached: true, stdio: 'ignore', env: { ...resolvedEnv, FALADOR_SKIP_BUILD: '1' },
+        });
+        child.unref?.();
+      }
+      return json(res, 200, { ok: true, started: true, services: names, restarted: toRestart, resolvedModels }), true;
     } catch (e) {
       return json(res, 500, { ok: false, error: String(e) }), true;
     }
   }
   if (pathname === '/api/services/stop' && req.method === 'POST') {
+    const body = await readBody(req);
     try {
-      const body = await readBody(req).catch(() => ({}));
-      const names = Array.isArray(body?.services)
-        ? body.services.filter((s) => typeof s === 'string' && s !== 'web')
-        : [];
+      const { names, invalid } = parseServiceNames(body?.services);
+      if (invalid.length > 0) {
+        return json(res, 400, { ok: false, error: `serviço inválido: ${invalid.join(', ')}` }), true;
+      }
       if (!names.length) return json(res, 200, { ok: true, stopped: false, services: [] }), true;
-      const child = spawn('bash', ['-c', `./faladorctl stop ${names.join(' ')}`], {
+      const child = spawn('./faladorctl', ['stop', ...names], {
         cwd: ROOT, detached: true, stdio: 'ignore',
       });
       child.unref();
@@ -1060,7 +1253,10 @@ async function handleApi(req, res, pathname) {
           })
           .map((d) => d.replace(/^models--/, '').replace(/--/g, '/'))
       : [];
-    return json(res, 200, { omlx, cache, details }, { 'Cache-Control': 'no-store' }), true;
+    const caps = readModelCaps();
+    const streaming = cache.filter((id) => caps[id] === true);
+    const translation = readTranslationModels(omlx, cache);
+    return json(res, 200, { omlx, cache, details, streaming, translation }, { 'Cache-Control': 'no-store' }), true;
   }
   if (pathname === '/api/apps' && req.method === 'GET') {
     // apps rodando via ScreenCaptureKit (--list) — picker de captura por app (W10)
@@ -1512,20 +1708,20 @@ async function handleApi(req, res, pathname) {
   return false;
 }
 
-export function createWebServer() {
+export function createWebServer(opts = {}) {
   const server = createServer(async (req, res) => {
     const pathname = new URL(req.url, `http://127.0.0.1:${PORT}`).pathname;
     try {
-      if (await handleApi(req, res, pathname)) return;
+      if (await handleApi(req, res, pathname, opts)) return;
       // rota /api/ desconhecida nunca cai no fallback estático (senão devolveria HTML 200)
       if (pathname.startsWith('/api/')) return json(res, 404, { error: `rota desconhecida: ${req.method} ${pathname}` });
       // estático do build
       let file = join(DIST, pathname === '/' ? 'index.html' : pathname);
-      if (!existsSync(file)) file = join(DIST, 'index.html');
+      if (!existsSync(file) || !lstatSync(file).isFile()) file = join(DIST, 'index.html');
       res.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream' });
       res.end(readFileSync(file));
     } catch (e) {
-      const code = e?.statusCode === 400 ? 400 : 500;
+      const code = e?.statusCode === 400 || e?.statusCode === 413 ? e.statusCode : 500;
       appendWebLog(`[http] ${code} ${req.method} ${pathname}: ${String(e?.message ?? e).slice(0, 500)}`);
       json(res, code, { error: String(e?.message ?? e) });
     }

@@ -1,5 +1,5 @@
 // falador-nodes — asr.realtime: STT streaming via WS /v1/realtime do server mlx-audio :8090
-// ENTRADA:  in (pcm16k) PCM16 mono 16k (chunks crus de capture.ffmpeg).
+// ENTRADA:  in (pcm16k) PCM16 mono 16k (chunks crus de capture).
 // SAÍDA:    out (tokens_parcial) CUMULATIVO por item: {text: tudo até agora, final}.
 // Protocolo (mlx_audio/server.py, handler realtime_ws):
 //   client → server: session.update (declara taxa de entrada; turn_detection), input_audio_buffer.append (b64),
@@ -19,6 +19,9 @@ const DEFAULT_URL = process.env.FALADOR_ASR_URL ?? 'ws://127.0.0.1:8090/v1/realt
 // LFM3-Audio 2B — SEM streaming STT (sem create_streaming_session): só serve p/ STS/TTS.
 export const LFM3_AUDIO_SNAPSHOT =
   '/Users/otaviolemos/.cache/huggingface/hub/models--LiquidAI--LFM3-Audio-2B-MLX-8bit/snapshots/000ea4f93adbfdabd4b24295b5e838f6a1f0ffa8';
+// Nemotron 3.5 ASR streaming — DEFAULT do modo Stream (melhor que o Voxtral nas nossas configs).
+export const NEMOTRON_ASR_SNAPSHOT =
+  'mlx-community/nemotron-3.5-asr-streaming-0.6b';
 // Voxtral-Mini-4B-Realtime 4bit — streaming STT nativo (contrato StreamingSession), PT incluído.
 export const VOXTRAL_SNAPSHOT =
   '/Users/otaviolemos/.cache/huggingface/hub/models--mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit/snapshots/fdebf7b2af834a1db4b8a3c99ab7480b333adf9e';
@@ -28,9 +31,10 @@ export const VOXTRAL_SNAPSHOT =
  * nem rejeitar IDs do omlx com `--` ou repo sem org (L28). Se `raw` já existe ou não há
  * match local, devolve `raw` inalterado.
  */
-export function resolveLocalAsrModelPath(raw: string, home = homedir()): string {
+export function findLocalModelSnapshot(raw: string, home = homedir()): string | null {
   const trimmed = raw.trim();
-  if (!trimmed || existsSync(trimmed)) return trimmed;
+  if (!trimmed) return null;
+  if (existsSync(trimmed)) return trimmed;
   const normalized = trimmed.replace(/^models--/, '').replace(/--/g, '/');
   const parts = normalized.split('/').filter(Boolean);
   const lmRoot = join(home, '.lmstudio', 'models');
@@ -69,11 +73,15 @@ export function resolveLocalAsrModelPath(raw: string, home = homedir()): string 
       } catch { /* ignore */ }
     }
   }
-  return trimmed;
+  return null;
 }
 
-export const asrRealtime: NodeTypeDef = {
-  type: 'asr.realtime',
+export function resolveLocalAsrModelPath(raw: string, home = homedir()): string {
+  return findLocalModelSnapshot(raw, home) ?? raw.trim();
+}
+
+const streamEngine: NodeTypeDef = {
+  type: 'asr.transcript',
   paramNames: [
     'url',
     'model',
@@ -87,14 +95,11 @@ export const asrRealtime: NodeTypeDef = {
     'outputRequired',
   ],
   bindingNames: ['__onCaption'],
-  inputs: [{ name: 'in', type: 'pcm16k' }],
+  inputs: [{ name: 'in_wav', type: 'pcm16k' }],
+  // DUAS saídas: out_stream (parciais, WS) e out_txt (frase inteira, POST /full).
   outputs: [
-    { name: 'out', type: 'tokens_parcial', required: false },
-    { name: 'final', type: 'phrase', required: false },
-  ],
-  outputsFor: (p) => [
-    { name: 'out', type: 'tokens_parcial', required: p.outputRequired === true },
-    { name: 'final', type: 'phrase', required: false },
+    { name: 'out_stream', type: 'tokens_parcial', required: false },
+    { name: 'out_txt', type: 'phrase', required: false },
   ],
   validateParams: (p) => {
     const errs: { path: string; code: string; message: string }[] = [];
@@ -125,7 +130,7 @@ export const asrRealtime: NodeTypeDef = {
   create: (ctx: NodeCtx): NodeRuntime => {
     if (process.env.FALADOR_ASR_DEBUG) console.error('[asr dbg] CREATE chamado');
     const baseUrl = (ctx.params.url as string | undefined) ?? DEFAULT_URL;
-    const rawModel = (ctx.params.model as string | undefined) ?? VOXTRAL_SNAPSHOT;
+    const rawModel = (ctx.params.model as string | undefined) ?? NEMOTRON_ASR_SNAPSHOT;
     const model = resolveLocalAsrModelPath(rawModel);
     const inputRate = (ctx.params.inputRate as number | undefined) ?? 16000;
     const serverVad = (ctx.params.serverVad as boolean | undefined) ?? true;
@@ -170,7 +175,7 @@ export const asrRealtime: NodeTypeDef = {
         dropped++;
       }
       if (dropped > 0) {
-        ctx.metrics.counter('asr.realtime.pendingDropped', dropped);
+        ctx.metrics.counter('asr.transcript.pendingDropped', dropped);
       }
       return dropped;
     }
@@ -212,7 +217,7 @@ export const asrRealtime: NodeTypeDef = {
             }
           }
           if (process.env.FALADOR_ASR_DEBUG) ctx.log('info', `flush ${n} frames`);
-          ctx.metrics.counter('asr.realtime.bufferedFlushed', 1);
+          ctx.metrics.counter('asr.transcript.bufferedFlushed', 1);
         };
         setTimeout(flush, 0);
         if (!serverVad) {
@@ -240,7 +245,7 @@ export const asrRealtime: NodeTypeDef = {
           commitTimer = null;
         }
         if (stopped || ctx.signal.aborted) return;
-        ctx.metrics.counter('asr.realtime.reconnects', 1);
+        ctx.metrics.counter('asr.transcript.reconnects', 1);
         const wait = backoff;
         backoff = Math.min(backoff * 2, 5000);
         reconnectTimer = setTimeout(() => void connect(), wait);
@@ -261,9 +266,9 @@ export const asrRealtime: NodeTypeDef = {
           bargeInTimer = setTimeout(() => {
             bargeInTimer = null;
             if (stopped || ctx.signal.aborted) return;
-            ctx.metrics.counter('asr.realtime.interrupts', 1);
-            ctx.emitControl('out', { kind: 'interrupt', scope: 'port', reason: 'speech_started' });
-            ctx.emitControl('final', { kind: 'interrupt', scope: 'port', reason: 'speech_started' });
+            ctx.metrics.counter('asr.transcript.interrupts', 1);
+            ctx.emitControl('out_stream', { kind: 'interrupt', scope: 'port', reason: 'speech_started' });
+            ctx.emitControl('out_txt', { kind: 'interrupt', scope: 'port', reason: 'speech_started' });
           }, bargeInDebounceMs);
         }
         return;
@@ -291,7 +296,7 @@ export const asrRealtime: NodeTypeDef = {
           tAsrFirstMs,
         };
         const meta = { itemId: item, ...inheritTrace(undefined, tracePatch) };
-        await ctx.emit('out', { text: acc, final: false }, { meta });
+        await ctx.emit('out_stream', { text: acc, final: false }, { meta });
         if (acc) {
           try { onCaption?.({ text: acc, final: false, trace: meta.trace }); } catch { /* callback do host */ }
         }
@@ -304,7 +309,7 @@ export const asrRealtime: NodeTypeDef = {
         const now = Date.now();
         const tAsrFirstMs = firstDeltaMsByItem.get(item) ?? now;
         firstDeltaMsByItem.delete(item);
-        ctx.metrics.counter('asr.realtime.turns', 1);
+        ctx.metrics.counter('asr.transcript.turns', 1);
         const tracePatch: Partial<TraceMeta> = {
           turnId: item || undefined,
           tCaptureMs: lastCaptureMs || undefined,
@@ -312,12 +317,9 @@ export const asrRealtime: NodeTypeDef = {
           tAsrFinalMs: now,
         };
         const meta = { itemId: item, ...inheritTrace(undefined, tracePatch) };
-        await ctx.emit('out', { text: transcript, final: true }, { meta });
+        await ctx.emit('out_stream', { text: transcript, final: true }, { meta });
         if (transcript) {
           try { onCaption?.({ text: transcript, final: true, trace: meta.trace }); } catch { /* callback do host */ }
-        }
-        if (transcript.trim()) {
-          await ctx.emit('final', transcript, { meta });
         }
         return;
       }
@@ -363,7 +365,7 @@ export const asrRealtime: NodeTypeDef = {
         if (!opened || !ws || ws.readyState !== WebSocket.OPEN) {
           dropStalePending(now);
           pending.push({ bytes, ts: now });
-          ctx.metrics.counter('asr.realtime.bufferedPushed', 1);
+          ctx.metrics.counter('asr.transcript.bufferedPushed', 1);
           return;
         }
         directSent++;
@@ -392,4 +394,194 @@ export const asrRealtime: NodeTypeDef = {
       },
     };
   },
+};
+
+// ─── modo FULL: POST /v1/audio/transcriptions (aceita QUALQUER modelo do :8090) ───
+// Acumula PCM e transcreve a utterance inteira a cada flushSec (ou no stop).
+const FULL_URL = process.env.FALADOR_ASR_HTTP ?? 'http://127.0.0.1:8090';
+
+function toWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
+  const header = new ArrayBuffer(44);
+  const v = new DataView(header);
+  const str = (off: number, x: string) => { for (let i = 0; i < x.length; i++) v.setUint8(off + i, x.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + pcm.byteLength, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, pcm.byteLength, true);
+  const out = new Uint8Array(44 + pcm.byteLength);
+  out.set(new Uint8Array(header), 0);
+  out.set(pcm, 44);
+  return out;
+}
+
+function createFull(ctx: NodeCtx): NodeRuntime {
+  const model = String(ctx.params.model ?? '');
+  const flushSec = Number(ctx.params.flushSec ?? 30); // teto de segurança (fala contínua)
+  const SAMPLE_RATE = 16000;
+  // VAD por energia (RMS) em frames de 30 ms — melhor prática de mercado (WhisperX/faster-whisper):
+  // corta a utterance no silêncio em vez de no relógio; flushSec só impede buffer preso.
+  const SILENCE_MS = Number(ctx.params.minSilenceMs ?? 500);
+  const RMS_GATE = Number(ctx.params.rmsGate ?? 1.5e-4);
+  const MIN_SPEECH_MS = Number(ctx.params.minSpeechMs ?? 300); // janela sem fala NÃO vai ao modelo
+  const FRAME = 960; // 30 ms @16k (s16le)
+
+  // Alucinações clássicas do Whisper em áudio SEM fala — só descartadas quando a janela
+  // teve pouquíssima fala (speechRatio baixo), então não afeta fala real.
+  const HALLUCINATION = /^(thank you\.?|thanks for watching!?|thank you for watching!?|obrigad[oa]\.?|legendas pela comunidade.*|subtitles by.*|amara\.org.*|you\.?|\.+|♪+)$/i;
+
+  let pending = new Uint8Array(0);
+  let scanOff = 0;     // bytes já varridos (só frames completos) — evita recontar
+  let speechMs = 0;    // frames de fala na utterance atual
+  let silenceMs = 0;   // silêncio consecutivo (ms)
+  let inFlight = false;
+  let stopped = false;
+  let silenceLogged = false; // loga o descarte de silêncio 1× por trecho, não a cada janela
+  const MAX_CARRY = Math.floor(flushSec * SAMPLE_RATE * 2); // teto do áudio carregado p/ a próxima janela
+
+  // retorna o RMS de um frame s16le (0..1)
+  function frameRms(buf: Uint8Array, off: number, len: number): number {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let sum = 0;
+    const n = len >> 1;
+    for (let i = 0; i < n; i++) {
+      const v = (dv.getInt16(off + i * 2, true) / 32768);
+      sum += v * v;
+    }
+    return n ? Math.sqrt(sum / n) : 0;
+  }
+
+  function resetUtterance(): void {
+    pending = new Uint8Array(0);
+    scanOff = 0;
+    speechMs = 0;
+    silenceMs = 0;
+  }
+
+  // NÃO há retentativa possível (é conversa ao vivo): se o modelo não devolveu texto,
+  // o áudio da janela volta para o início do buffer e entra na próxima transcrição.
+  function carryForward(pcm: Uint8Array): void {
+    const tail = pcm.byteLength > MAX_CARRY ? pcm.subarray(pcm.byteLength - MAX_CARRY) : pcm;
+    const merged = new Uint8Array(tail.byteLength + pending.byteLength);
+    merged.set(tail, 0);
+    merged.set(pending, tail.byteLength);
+    pending = merged;
+    scanOff = 0;     // re-varre o buffer combinado (contagem recomeça, sem duplicar fala)
+    speechMs = 0;
+    silenceMs = 0;
+  }
+
+  async function flush(final = false): Promise<void> {
+    if (stopped || inFlight || pending.byteLength === 0) return;
+    const pcm = pending;
+    const totalMs = (pcm.byteLength / 2 / SAMPLE_RATE) * 1000;
+    const speechMsSnap = speechMs; // capturar ANTES do reset
+    const speechRatio = totalMs > 0 ? speechMsSnap / totalMs : 0;
+    resetUtterance();
+    // Janela sem fala suficiente (só silêncio/ruído): NÃO manda ao modelo — evita "Thank you".
+    if (speechMsSnap < MIN_SPEECH_MS) {
+      if (!silenceLogged) {
+        ctx.log('info', `silêncio (${(totalMs / 1000).toFixed(1)}s) — sem áudio de fala, janelas descartadas`);
+        silenceLogged = true;
+      }
+      ctx.metrics.counter('asr.transcript.skipped', 1);
+      return;
+    }
+    silenceLogged = false;
+    inFlight = true;
+    let failed = false;
+    const seconds = pcm.byteLength / 2 / SAMPLE_RATE;
+    const t0 = Date.now();
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([toWav(pcm, SAMPLE_RATE)], { type: 'audio/wav' }), 'audio.wav');
+      form.append('model', model);
+      form.append('response_format', 'json');
+      // no stop() o signal do run já está abortado: usa só o timeout próprio.
+      const res = await fetch(`${FULL_URL}/v1/audio/transcriptions`, {
+        method: 'POST', body: form, signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const raw = (await res.json()) as { text?: string };
+      const text = String(raw.text ?? '').trim();
+      ctx.metrics.timer('asr.transcript.ms', Date.now() - t0);
+      if (!text) {
+        ctx.log('info', `transcrição vazia (${seconds.toFixed(1)}s) — áudio segue p/ a próxima janela`);
+        failed = true;
+        return;
+      }
+      // Alucinação de silêncio em janela com pouca fala → descarta.
+      if (HALLUCINATION.test(text) && speechRatio < 0.25) {
+        ctx.log('info', `descarta alucinação "${text}" (fala ${(speechRatio * 100).toFixed(0)}%)`);
+        ctx.metrics.counter('asr.transcript.hallucinations', 1);
+        return;
+      }
+      ctx.log('info', `transcrição (${seconds.toFixed(1)}s): "${text.slice(0, 80)}"`);
+      await ctx.emit('out_txt', text, { meta: { seconds } });
+      const onCaption = ctx.bindings.__onCaption as ((c: { text: string; final: boolean }) => void) | undefined;
+      try { onCaption?.({ text, final: true }); } catch { /* callback do host */ }
+    } catch (e: unknown) {
+      if (!stopped) {
+        ctx.log('error', `asr.transcript (full) falhou: ${(e as Error)?.message ?? String(e)}`);
+        ctx.metrics.counter('asr.transcript.errors', 1);
+        failed = true;
+      }
+    } finally {
+      inFlight = false;
+      if (failed && !final && !stopped) carryForward(pcm);
+    }
+  }
+
+  return {
+    async start() {},
+    async onInput(_port, msg) {
+      if (stopped || ctx.signal.aborted || msg.control) return;
+      const pcm = msg.payload instanceof Uint8Array ? msg.payload : null;
+      if (!pcm || pcm.byteLength === 0) return;
+      const merged = new Uint8Array(pending.byteLength + pcm.byteLength);
+      merged.set(pending, 0);
+      merged.set(pcm, pending.byteLength);
+      pending = merged;
+      // VAD: varre SÓ os frames novos (scanOff avança) — sem recontar o buffer inteiro.
+      while (scanOff + FRAME <= pending.byteLength) {
+        if (frameRms(pending, scanOff, FRAME) < RMS_GATE) silenceMs += 30;
+        else { speechMs += 30; silenceMs = 0; }
+        scanOff += FRAME;
+      }
+      const secs = pending.byteLength / 2 / SAMPLE_RATE;
+      // fim de utterance por silêncio OU teto de duração
+      if ((silenceMs >= SILENCE_MS && scanOff >= FRAME) || secs >= flushSec) await flush();
+    },
+    async stop() {
+      while (inFlight) await new Promise((r) => setTimeout(r, 20));
+      await flush(true); // no fim do run não há próxima janela: não carrega adiante
+      stopped = true;
+    },
+  };
+}
+
+// UM componente na tela, DOIS motores: 'stream' (WS /v1/realtime) e 'full' (POST transcrições).
+export const asrTranscript: NodeTypeDef = {
+  ...streamEngine,
+  paramNames: ['mode', 'flushSec', 'minSilenceMs', 'rmsGate', 'minSpeechMs', ...streamEngine.paramNames],
+  validateParams: (p) => {
+    const errs = streamEngine.validateParams?.(p) ?? [];
+    if (p.mode !== undefined && p.mode !== 'stream' && p.mode !== 'full') {
+      errs.push({ path: 'params.mode', code: 'INVALID_PARAM', message: "mode deve ser 'stream' | 'full'" });
+    }
+    if (p.flushSec !== undefined && (typeof p.flushSec !== 'number' || Number.isNaN(p.flushSec) || p.flushSec <= 0)) {
+      errs.push({ path: 'params.flushSec', code: 'INVALID_PARAM', message: 'flushSec deve ser número > 0' });
+    }
+    if (p.minSilenceMs !== undefined && (typeof p.minSilenceMs !== 'number' || Number.isNaN(p.minSilenceMs) || p.minSilenceMs <= 0)) {
+      errs.push({ path: 'params.minSilenceMs', code: 'INVALID_PARAM', message: 'minSilenceMs deve ser número > 0' });
+    }
+    if (p.rmsGate !== undefined && (typeof p.rmsGate !== 'number' || Number.isNaN(p.rmsGate) || p.rmsGate < 0)) {
+      errs.push({ path: 'params.rmsGate', code: 'INVALID_PARAM', message: 'rmsGate deve ser número >= 0' });
+    }
+    if (p.minSpeechMs !== undefined && (typeof p.minSpeechMs !== 'number' || Number.isNaN(p.minSpeechMs) || p.minSpeechMs < 0)) {
+      errs.push({ path: 'params.minSpeechMs', code: 'INVALID_PARAM', message: 'minSpeechMs deve ser número >= 0' });
+    }
+    return errs;
+  },
+  create: (ctx) => (String(ctx.params.mode ?? 'stream') === 'full' ? createFull(ctx) : streamEngine.create(ctx)),
 };

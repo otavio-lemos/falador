@@ -29,7 +29,7 @@ export const FlowNode = memo(({ data, selected }: NodeProps<FNode>) => {
     : undefined;
   const latency = ttftTimer ?? data.metrics?.procMsP50;
   const maxPorts = Math.max(data.inputs.length, data.outputs.length);
-  const isStreaming = Boolean(data.running && data.type === 'capture.ffmpeg' && data.params?.backend !== 'chat');
+  const isStreaming = Boolean(data.running && data.type === 'capture' && data.params?.backend !== 'chat');
 
   return (
     <div

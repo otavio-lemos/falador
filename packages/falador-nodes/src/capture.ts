@@ -1,19 +1,17 @@
-// falador-nodes — capture.ffmpeg: fonte de áudio real (macOS), PCM16 mono 16k.
-// SAÍDA: out (pcm16k) chunks crus de N ms (default 80 ms ⇒ 2560 bytes @16k).
+// falador-nodes — capture: canal de entrada (macOS), PCM16 mono 16k ou texto.
+// SAÍDA: out (pcm16k) chunks crus de 80 ms ⇒ 2560 bytes @16k; no modo chat, out_text/parcs.
 //
-// Backends (params.backend):
-//   'chat' (default): modo texto interativo via __registerChatInput (sem áudio; emite out_text e parcs).
-//   'ffmpeg': avfoundation, input ':N' (índice de ÁUDIO do
-//     ffmpeg — liste com `ffmpeg -f avfoundation -list_devices true -i ""`).
-//     ⚠ ffmpeg 9.0.2/macOS 27 perde ~75% dos samples (medido 2026-11-19, AGENTS §4).
-//   'sounddevice': services/capture-sidecar.py (PortAudio) — captura 100%.
-//     input = NOME do device (substring, ex. 'BlackHole', 'Microfone') ou índice
-//     PortAudio de entrada (≠ índice avfoundation!). Requer .venv com sounddevice.
-//   'sck': ScreenCaptureKit (services/capture-sck.swift, compilado sob demanda) —
-//     captura o áudio RENDERIZADO pelo app, SEM Multi-Output/BlackHole/routing.
-//     input = NOME do app da call (ex. 'Teams', 'zoom.us', 'Chrome'); vazio = todos.
-//     Filtro por app = TTS de outro processo NÃO entra → sem eco digital.
-//     Requer permissão de Gravação de Tela (TCC). macOS 13+ (audio-only na prática).
+// Modos (params.backend) — 3, nada mais:
+//   'sck' (Apps): ScreenCaptureKit (services/capture-sck.swift) — captura o áudio
+//     RENDERIZADO pelos apps, SEM Multi-Output/BlackHole/routing. input = nome do app
+//     ('Google Chrome', 'WhatsApp'); vazio = TODAS as apps menos o áudio do próprio
+//     Falador (afplay/ffplay/omlx) → sem eco. Requer TCC de Gravação de Tela.
+//   'sounddevice' (Mic): services/capture-sidecar.py (PortAudio) — captura 100%
+//     (ffmpeg/avfoundation perde ~75% nesta máquina, AGENTS §4). input = nome do device
+//     de entrada; vazio = device PADRÃO do sistema.
+//   'chat' (default): texto via __registerChatInput (sem áudio; emite out_text e parcs).
+//
+// Rate e chunk são contrato fixo (16 kHz / 80 ms): todo consumidor de áudio é 16 kHz.
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,9 +24,12 @@ import { inheritTrace } from './trace.ts';
 // packages/falador-nodes, o host da raiz; ambos precisam achar o sidecar).
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
+const SAMPLE_RATE = 16000;
+const CHUNK_MS = 80;
+
+// vazio = device PADRÃO do sistema (capture-sidecar resolve via PortAudio).
 export function resolveSounddeviceInput(rawInput: string): string {
-  const trimmed = rawInput.trim();
-  return trimmed === '' ? 'Microfone' : trimmed.replace(/^:/, '').trim();
+  return rawInput.trim().replace(/^:/, '').trim();
 }
 
 /** PIDs dos nossos serviços de áudio e do player da fala, para o SCK ignorar no modo "todos". */
@@ -46,78 +47,47 @@ async function ownAudioPids(explicit?: string): Promise<number[]> {
   }
 }
 
-export const captureFfmpeg: NodeTypeDef = {
-  type: 'capture.ffmpeg',
+export const captureInput: NodeTypeDef = {
+  type: 'capture',
   sourceOnly: true,
   paramNames: [
-    'input',
-    'sampleRate',
-    'chunkMs',
-    'ffmpegPath',
     'backend',
+    'input',
     'isDefault',
-    'pythonPath',
-    'sidecarPath',
-    'sckPath',
-    'excludePids',
-    'excludeNames',
-    'muted',
-    'placeholder',
-    'initialMessage',
   ],
   bindingNames: ['__registerChatInput'],
   inputs: [],
+  // DUAS saídas fixas: áudio cru (Apps/Mic) e texto (Chat). Cada consumidor se liga na sua.
   outputs: [
-    { name: 'out', type: 'pcm16k', required: false },
-    { name: 'out_text', type: 'phrase', required: false },
-    { name: 'parcs', type: 'tokens_parcial', required: false },
+    { name: 'out_wav', type: 'pcm16k', required: false },
+    { name: 'out_txt', type: 'phrase', required: false },
   ],
   validateParams: (p) => {
     const errs: { path: string; code: string; message: string }[] = [];
     if (p.input !== undefined && typeof p.input !== 'string') {
-      errs.push({ path: 'params.input', code: 'INVALID_PARAM', message: 'input deve ser string (ex. ":0" ffmpeg, "BlackHole" sounddevice)' });
-    }
-    if (p.muted !== undefined && typeof p.muted !== 'boolean') {
-      errs.push({ path: 'params.muted', code: 'INVALID_PARAM', message: 'muted deve ser boolean' });
+      errs.push({ path: 'params.input', code: 'INVALID_PARAM', message: 'input deve ser string (nome do app ou do device; vazio = padrão)' });
     }
     if (p.isDefault !== undefined && typeof p.isDefault !== 'boolean') {
       errs.push({ path: 'params.isDefault', code: 'INVALID_PARAM', message: 'isDefault deve ser boolean' });
     }
-    for (const k of ['sampleRate', 'chunkMs'] as const) {
-      if (p[k] !== undefined && (typeof p[k] !== 'number' || p[k] <= 0)) {
-        errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser número > 0` });
-      }
-    }
-    for (const k of ['ffmpegPath', 'pythonPath', 'sidecarPath', 'sckPath', 'excludePids', 'excludeNames', 'placeholder', 'initialMessage'] as const) {
-      if (p[k] !== undefined && typeof p[k] !== 'string') {
-        errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
-      }
-    }
     if (
       p.backend !== undefined &&
-      p.backend !== 'ffmpeg' &&
       p.backend !== 'sounddevice' &&
       p.backend !== 'sck' &&
       p.backend !== 'chat'
     ) {
-      errs.push({ path: 'params.backend', code: 'INVALID_PARAM', message: "backend deve ser 'ffmpeg' | 'sounddevice' | 'sck' | 'chat'" });
+      errs.push({ path: 'params.backend', code: 'INVALID_PARAM', message: "backend deve ser 'sck' (Apps) | 'sounddevice' (Mic) | 'chat'" });
     }
     return errs;
   },
   create: (ctx: NodeCtx): NodeRuntime => {
     const backend = (ctx.params.backend as string | undefined) ?? 'chat';
-    const input = (ctx.params.input as string | undefined) ?? ((backend === 'chat' || backend === 'sck') ? '' : ':0');
-    const muted = ctx.params.muted === true;
-    const initialMessage =
-      typeof ctx.params.initialMessage === 'string' ? ctx.params.initialMessage.trim() : '';
-    const sampleRate = (ctx.params.sampleRate as number | undefined) ?? 16000;
-    const chunkMs = (ctx.params.chunkMs as number | undefined) ?? 80;
-    const ffmpegPath = (ctx.params.ffmpegPath as string | undefined) ?? '/opt/homebrew/bin/ffmpeg';
+    const input = typeof ctx.params.input === 'string' ? ctx.params.input : '';
     const pythonPath = (ctx.params.pythonPath as string | undefined) ?? join(REPO_ROOT, '.venv/bin/python');
     const sidecarPath = (ctx.params.sidecarPath as string | undefined) ?? join(REPO_ROOT, 'services/capture-sidecar.py');
     const sckPath = (ctx.params.sckPath as string | undefined) ?? join(REPO_ROOT, 'services/capture-sck');
 
-    const bytesPerChunk = Math.round((sampleRate * chunkMs) / 1000) * 2; // s16le mono
+    const bytesPerChunk = Math.round((SAMPLE_RATE * CHUNK_MS) / 1000) * 2; // s16le mono
     let child: ChildProcessWithoutNullStreams | null = null;
     let stopped = false;
     let rest = Buffer.alloc(0);
@@ -128,8 +98,7 @@ export const captureFfmpeg: NodeTypeDef = {
       if (!text) return;
       const meta = inheritTrace(undefined, { tCaptureMs: Date.now() });
       ctx.metrics.counter('input.chat.messages', 1);
-      await ctx.emit('out_text', text, { meta });
-      await ctx.emit('parcs', { text, final: true }, { meta });
+      await ctx.emit('out_txt', text, { meta });
     };
 
     // rede de segurança: QUALQUER process.exit() (normal ou via handler de sinal)
@@ -154,11 +123,6 @@ export const captureFfmpeg: NodeTypeDef = {
         if (register) register(emitText);
         if (backend === 'chat') {
           ctx.log('info', 'input: modo chat (sem áudio)');
-          if (initialMessage) await emitText(initialMessage);
-          return;
-        }
-        if (muted) {
-          ctx.log('info', 'input: silenciado (muted=true)');
           return;
         }
         // sck: ScreenCaptureKit por app (sem routing). Binário recompilado se ausente ou stale.
@@ -173,7 +137,7 @@ export const captureFfmpeg: NodeTypeDef = {
         const rawInput = input.trim();
         const sckApp = rawInput.replace(/^:/, '').trim();
         const isLegacyIndex = /^:\d+$/.test(rawInput);
-        // sounddevice: device de entrada — vazio ⇒ 'Microfone' como substring padrão.
+        // Mic: vazio ⇒ device padrão do sistema (resolvido pelo PortAudio no sidecar).
         const sdDevice = resolveSounddeviceInput(input);
         // Nomes são resolvidos DENTRO do SCK, no momento do filtro — pega processo que subir depois.
         // Sem "python" genérico: PIDs vêm dos argumentos exatos dos nossos serviços;
@@ -188,23 +152,11 @@ export const captureFfmpeg: NodeTypeDef = {
             ]
           : [];
         const args = backend === 'sounddevice'
-          ? [sidecarPath, '--device', sdDevice, '--rate', String(sampleRate), '--chunk-ms', String(chunkMs)]
-          : backend === 'sck'
-            ? (sckApp && sckApp !== 'auto' && !isLegacyIndex
-              ? ['--app', sckApp, '--rate', String(sampleRate), ...excludeArgs]
-              : ['--rate', String(sampleRate), ...excludeArgs])
-            : [
-              '-f', 'avfoundation',
-              '-i', input,
-              '-vn',                      // ignore o vídeo do dispositivo
-              '-f', 's16le',
-              '-acodec', 'pcm_s16le',
-              '-ac', '1',
-              '-ar', String(sampleRate),
-              '-loglevel', 'error',
-              'pipe:1',
-            ];
-        const cmd = backend === 'sounddevice' ? pythonPath : backend === 'sck' ? sckPath : ffmpegPath;
+          ? [sidecarPath, '--device', sdDevice, '--rate', String(SAMPLE_RATE), '--chunk-ms', String(CHUNK_MS)]
+          : (sckApp && sckApp !== 'auto' && !isLegacyIndex
+            ? ['--app', sckApp, '--rate', String(SAMPLE_RATE), ...excludeArgs]
+            : ['--rate', String(SAMPLE_RATE), ...excludeArgs]);
+        const cmd = backend === 'sounddevice' ? pythonPath : sckPath;
         await new Promise<void>((resolve, reject) => {
           child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
           child.stderr.on('data', (d: Buffer) => {
@@ -226,11 +178,11 @@ export const captureFfmpeg: NodeTypeDef = {
             while (acc.length >= bytesPerChunk) {
               const chunk = acc.subarray(0, bytesPerChunk);
               acc = acc.subarray(bytesPerChunk);
-              void ctx.emit('out', new Uint8Array(chunk)).catch(() => {
+              void ctx.emit('out_wav', new Uint8Array(chunk)).catch(() => {
                 /* edge fechada no stop: ignora */
               });
-              ctx.metrics.counter('capture.ffmpeg.chunks', 1);
-              ctx.metrics.counter('capture.ffmpeg.bytes', bytesPerChunk);
+              ctx.metrics.counter('capture.chunks', 1);
+              ctx.metrics.counter('capture.bytes', bytesPerChunk);
             }
             rest = Buffer.from(acc); // resto para o próximo chunk
           });

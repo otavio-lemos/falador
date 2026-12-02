@@ -5,18 +5,18 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRegistry, runGraph, validateFlow, type FlowSpec } from '../../falador-graph/src/index.ts';
-import { captureFfmpeg, resolveSounddeviceInput } from '../src/capture-ffmpeg.ts';
+import { captureInput, resolveSounddeviceInput } from '../src/capture.ts';
 import { registerFaladorNodes, type ChatSendFn } from '../src/index.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
-test('capture.ffmpeg exporta node type', () => {
-  assert.equal(captureFfmpeg.type, 'capture.ffmpeg');
+test('capture exporta node type', () => {
+  assert.equal(captureInput.type, 'capture');
 });
 
-test('sounddevice: input vazio usa Microfone; nome explícito é preservado', () => {
-  assert.equal(resolveSounddeviceInput(''), 'Microfone');
-  assert.equal(resolveSounddeviceInput('   '), 'Microfone');
+test('sounddevice: input vazio = device padrão do sistema; nome explícito é preservado', () => {
+  assert.equal(resolveSounddeviceInput(''), '');
+  assert.equal(resolveSounddeviceInput('   '), '');
   assert.equal(resolveSounddeviceInput('Microfone (MacBook Pro)'), 'Microfone (MacBook Pro)');
   assert.equal(resolveSounddeviceInput(':0'), '0');
 });
@@ -39,39 +39,31 @@ test('capture-sidecar --list devolve JSON de devices de entrada', () => {
   }
 });
 
-test('capture.ffmpeg aceita backend chat, placeholder e initialMessage e rejeita backend inválido', () => {
-  assert.equal(captureFfmpeg.outputsFor, undefined);
-  assert.deepEqual(
-    captureFfmpeg.outputs.map((o) => ({ name: o.name, type: o.type, required: o.required })),
-    [
-      { name: 'out', type: 'pcm16k', required: false },
-      { name: 'out_text', type: 'phrase', required: false },
-      { name: 'parcs', type: 'tokens_parcial', required: false },
-    ],
-  );
-  for (const backend of ['ffmpeg', 'sounddevice', 'sck', 'chat'] as const) {
-    assert.equal(captureFfmpeg.validateParams!({ backend }).length, 0);
+test('capture valida backend (3 modos) e rejeita o ffmpeg removido', () => {
+  // uma porta só; o tipo segue o backend (áudio → pcm16k, chat → phrase)
+  assert.deepEqual(captureInput.outputs.map((o) => o.name), ['out_wav', 'out_txt']);
+  assert.equal(captureInput.outputs[0].type, 'pcm16k');
+  assert.equal(captureInput.outputs[1].type, 'phrase');
+  for (const backend of ['sck', 'sounddevice', 'chat'] as const) {
+    assert.equal(captureInput.validateParams!({ backend }).length, 0);
   }
-  assert.equal(
-    captureFfmpeg.validateParams!({ backend: 'chat', placeholder: 'Digite…', initialMessage: 'Olá' }).length,
-    0,
+  assert.ok(
+    captureInput.validateParams!({ backend: 'ffmpeg' }).some((e) => e.path === 'params.backend'),
+    'backend ffmpeg foi removido',
   );
+  assert.deepEqual(captureInput.paramNames, ['backend', 'input', 'isDefault']);
 
-  const badBackend = captureFfmpeg.validateParams!({ backend: 'invalido' });
+  const badBackend = captureInput.validateParams!({ backend: 'invalido' });
   assert.ok(badBackend.some((e) => e.path === 'params.backend' && e.code === 'INVALID_PARAM'));
 
-  const badPlaceholder = captureFfmpeg.validateParams!({ placeholder: 123 });
-  assert.ok(badPlaceholder.some((e) => e.path === 'params.placeholder' && e.code === 'INVALID_PARAM'));
-
-  const badInitial = captureFfmpeg.validateParams!({ initialMessage: 456 });
-  assert.ok(badInitial.some((e) => e.path === 'params.initialMessage' && e.code === 'INVALID_PARAM'));
+  const badInput = captureInput.validateParams!({ input: 123 });
+  assert.ok(badInput.some((e) => e.path === 'params.input' && e.code === 'INVALID_PARAM'));
 });
 
-test('capture.ffmpeg com backend chat não spawna binário, registra __registerChatInput e emite out_text e parcs', async () => {
+test('capture com backend chat não spawna binário, registra __registerChatInput e emite phrase em out', async () => {
   const reg = registerFaladorNodes(createRegistry());
   let sendChat: ChatSendFn | null = null;
   const phrases: Array<{ text: string; final: boolean; trace?: { turnId?: string; tCaptureMs?: number } }> = [];
-  const parcs: Array<{ text: string; final: boolean; trace?: { turnId?: string; tCaptureMs?: number } }> = [];
 
   const rg = await runGraph(
     {
@@ -80,25 +72,19 @@ test('capture.ffmpeg com backend chat não spawna binário, registra __registerC
       nodes: [
         {
           id: 'inp',
-          type: 'capture.ffmpeg',
+          type: 'capture',
           params: {
             backend: 'chat',
-            sckPath: '/nao/existe/capture',
-            placeholder: 'Prompt…',
-            initialMessage: '  Mensagem inicial  ',
           },
         },
-        { id: 'cap_p', type: 'sink.captions', params: { mode: 'callback', showParcials: true } },
-        { id: 'cap_t', type: 'sink.captions', params: { mode: 'callback', showParcials: true } },
+        { id: 'cap_p', type: 'out.speech', params: {} },
       ],
       edges: [
-        { from: 'inp.out_text', to: 'cap_p.phrase', capacity: 8, overflow: 'block' },
-        { from: 'inp.parcs', to: 'cap_t.in', capacity: 8, overflow: 'block' },
+        { from: 'inp.out_txt', to: 'cap_p.in_txt', capacity: 8, overflow: 'block' },
       ],
       bindings: {
         inp: { __registerChatInput: (fn: ChatSendFn) => { sendChat = fn; } },
-        cap_p: { __onCaption: (c: { text: string; final: boolean; trace?: { turnId?: string; tCaptureMs?: number } }) => phrases.push(c) },
-        cap_t: { __onCaption: (c: { text: string; final: boolean; trace?: { turnId?: string; tCaptureMs?: number } }) => parcs.push(c) },
+        cap_p: { __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean; trace?: { turnId?: string; tCaptureMs?: number } }) => phrases.push(c) },
       },
     },
     reg,
@@ -112,18 +98,18 @@ test('capture.ffmpeg com backend chat não spawna binário, registra __registerC
   await sendChat!('');
   await sendChat!('Segunda pergunta');
 
-  for (let i = 0; i < 50 && (phrases.length < 3 || parcs.length < 3); i++) {
+  for (let i = 0; i < 50 && phrases.length < 2; i++) {
     await new Promise((r) => setTimeout(r, 10));
   }
   await new Promise((r) => setTimeout(r, 20));
 
-  assert.equal(rg.snapshot().nodes.inp.counters['input.chat.messages'], 3);
+  assert.equal(rg.snapshot().nodes.inp.counters['input.chat.messages'], 2);
   await rg.stop('teste');
   await rg.done;
 
   assert.deepEqual(
     phrases.map((c) => c.text),
-    ['Mensagem inicial', 'Primeira pergunta', 'Segunda pergunta'],
+    ['Primeira pergunta', 'Segunda pergunta'],
   );
   for (const c of phrases) {
     assert.equal(typeof c.trace?.turnId, 'string');
@@ -131,41 +117,48 @@ test('capture.ffmpeg com backend chat não spawna binário, registra __registerC
     assert.equal(typeof c.trace?.tCaptureMs, 'number');
   }
 
-  assert.deepEqual(
-    parcs.map((c) => ({ text: c.text, final: c.final })),
-    [
-      { text: 'Mensagem inicial', final: true },
-      { text: 'Primeira pergunta', final: true },
-      { text: 'Segunda pergunta', final: true },
-    ],
-  );
-  for (const c of parcs) {
-    assert.equal(typeof c.trace?.turnId, 'string');
-    assert.ok((c.trace?.turnId?.length ?? 0) > 0);
-  }
-
   await sendChat!('após stop');
-  assert.equal(phrases.length, 3);
-  assert.equal(parcs.length, 3);
+  assert.equal(phrases.length, 2);
 });
 
-test('grafo híbrido com um único capture.ffmpeg ligado em out -> asr.in e out_text -> sink.phrase valida em sck, sounddevice e chat', () => {
+test('porta única `out`: pcm16k em Apps/Mic, phrase em Chat', () => {
   const reg = registerFaladorNodes(createRegistry());
-  for (const backend of ['sck', 'sounddevice', 'chat'] as const) {
-    const flow: FlowSpec = {
+  for (const backend of ['sck', 'sounddevice'] as const) {
+    const validated = validateFlow(
+      {
+        version: 1,
+        nodes: [
+          { id: 'inp', type: 'capture', params: { backend, input: '' } },
+          { id: 'asr', type: 'asr.transcript', params: {} },
+        ],
+        edges: [{ from: 'inp.out_wav', to: 'asr.in_wav' }],
+      },
+      reg.asMap(),
+    );
+    assert.equal(validated.edges.length, 1);
+  }
+  validateFlow(
+    {
       version: 1,
       nodes: [
-        { id: 'inp', type: 'capture.ffmpeg', params: { backend } },
-        { id: 'asr', type: 'asr.realtime', params: {} },
-        { id: 'snk', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'inp', type: 'capture', params: { backend: 'chat' } },
+        { id: 'snk', type: 'out.speech', params: {} },
       ],
-      edges: [
-        { from: 'inp.out', to: 'asr.in' },
-        { from: 'inp.out_text', to: 'snk.phrase' },
+      edges: [{ from: 'inp.out_txt', to: 'snk.in_txt' }],
+    },
+    reg.asMap(),
+  );
+  // Portas fixas: chat só EMITE em out_txt (out_wav fica mudo) — a validação aceita,
+  // pois quem garante o comportamento é o create() por backend.
+  validateFlow(
+    {
+      version: 1,
+      nodes: [
+        { id: 'inp', type: 'capture', params: { backend: 'chat' } },
+        { id: 'asr', type: 'asr.transcript', params: {} },
       ],
-    };
-    const validated = validateFlow(flow, reg.asMap());
-    assert.equal(validated.nodes.size, 3);
-    assert.equal(validated.edges.length, 2);
-  }
+      edges: [{ from: 'inp.out_wav', to: 'asr.in_wav' }],
+    },
+    reg.asMap(),
+  );
 });

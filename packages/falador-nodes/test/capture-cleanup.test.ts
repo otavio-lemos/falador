@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { captureFfmpeg, registerFaladorNodes, sinkPlayback, ttsSts } from '../src/index.ts';
+import { captureInput, registerFaladorNodes, sinkPlayback, ttsSts } from '../src/index.ts';
 import { createRegistry, validateFlow, type FlowSpec } from '../../falador-graph/src/index.ts';
 
 // binário FALSO de captura: registra o próprio pid e fica vivo (como capture-sck).
@@ -51,7 +51,7 @@ function makeCtx(params: Record<string, unknown>) {
     signal: { aborted: false } as AbortSignal,
     emit: async () => true,
     metrics: { counter() {}, timer() {}, gauge() {} },
-  } as unknown as Parameters<typeof captureFfmpeg.create>[0];
+  } as unknown as Parameters<typeof captureInput.create>[0];
 }
 
 /** Cria o nó com o binário falso, dá start() e devolve o handler de 'exit' novo. */
@@ -59,7 +59,7 @@ async function spawnFake() {
   const fake = fakeCapture();
   const ctx = makeCtx({ backend: 'sck', input: '', chunkMs: 80, sckPath: fake.path });
   const known = new Set(process.listeners('exit'));
-  const node = captureFfmpeg.create(ctx);
+  const node = captureInput.create(ctx);
   const added = process.listeners('exit').filter((h) => !known.has(h));
   await node.start();
   let pid = 0;
@@ -97,7 +97,7 @@ test('C3: capture-sck real é encerrado no stop() do nó', async (t) => {
   if (!existsSync(sckPath)) return t.skip('services/capture-sck não compilado');
   const ctx = makeCtx({ backend: 'sck', input: '', chunkMs: 80, sckPath });
   const known = new Set(process.listeners('exit'));
-  const node = captureFfmpeg.create(ctx);
+  const node = captureInput.create(ctx);
   try {
     await node.start();
   } catch (err) {
@@ -109,13 +109,8 @@ test('C3: capture-sck real é encerrado no stop() do nó', async (t) => {
   assert.equal(process.listenerCount('exit'), known.size, 'stop() limpa o handler de exit');
 });
 
-test('C4: muted=true em capture.ffmpeg, tts.sts e sink.playback não spawna/emite e mantém flows válidos', async () => {
-  // 1. capture.ffmpeg com muted=true não spawna nada mesmo apontando para binário inexistente
-  const capNode = captureFfmpeg.create(makeCtx({ backend: 'sck', sckPath: '/nao/existe/capture', muted: true }));
-  await capNode.start();
-  await capNode.stop();
-
-  // 2. tts.sts e sink.playback com muted=true retornam cedo no onInput sem erro nem chamada HTTP/afplay
+test('C4: muted=true em tts.sts e sink.playback não spawna/emite', async () => {
+  // tts.sts e sink.playback com muted=true retornam cedo no onInput sem erro nem chamada HTTP/afplay
   let ttsEmitted = 0;
   const ttsCtx = {
     ...makeCtx({ url: 'http://127.0.0.1:1', muted: true }),
@@ -138,29 +133,6 @@ test('C4: muted=true em capture.ffmpeg, tts.sts e sink.playback não spawna/emit
   });
   await pbNode.stop();
 
-  // 3. validateFlow sobre entrevista.json e agente-workflows.json com muted=true passa sem erros
-  const reg = createRegistry();
-  registerFaladorNodes(reg);
-
-  const loadWithRuntimeBindings = (rel: string): FlowSpec => {
-    const raw = JSON.parse(readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf-8')) as FlowSpec;
-    const bindings: Record<string, Record<string, unknown>> = { ...(raw.bindings ?? {}) };
-    const nodes = raw.nodes.map((n) => {
-      const params = { ...n.params };
-      if (n.type === 'capture.ffmpeg' || n.type === 'tts.sts' || n.type === 'sink.playback') {
-        params.muted = true;
-      }
-      if (n.type === 'sink.captions') bindings[n.id] = { ...(bindings[n.id] ?? {}), __onCaption: () => {} };
-      if (n.type === 'human.approve') bindings[n.id] = { ...(bindings[n.id] ?? {}), __gate: async () => null };
-      return { ...n, params };
-    });
-    return { ...raw, nodes, bindings };
-  };
-
-  for (const rel of ['../../../apps/tui/flows/entrevista.json', '../../../apps/tui/flows/agente-workflows.json']) {
-    const validated = validateFlow(loadWithRuntimeBindings(rel), reg);
-    assert.ok(validated.nodes.size > 0, `${rel} deve validar com muted=true`);
-  }
 });
 
 test('C4: excludePids passa --exclude-pid ao capture-sck', async () => {
@@ -170,7 +142,7 @@ test('C4: excludePids passa --exclude-pid ao capture-sck', async () => {
   // escrita atômica: o teste nunca lê um arquivo pela metade
   writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}.tmp"\nmv "${argsFile}.tmp" "${argsFile}"\nexec sleep 30\n`);
   chmodSync(path, 0o755);
-  const node = captureFfmpeg.create(makeCtx({
+  const node = captureInput.create(makeCtx({
     backend: 'sck', input: '', chunkMs: 80, sckPath: path, excludePids: '111, 222', excludeNames: 'afplay, python',
   }));
   await node.start();

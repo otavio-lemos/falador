@@ -65,10 +65,10 @@ function makeValidFlow(description = 'Fluxo de teste'): Record<string, unknown> 
     description,
     nodes: [
       { id: 'chat', type: 'input.chat', params: { placeholder: 'Digite…' } },
-      { id: 'cap', type: 'sink.captions', params: { mode: 'callback', showParcials: true } },
+      { id: 'cap', type: 'out.speech', params: {} },
     ],
     edges: [
-      { from: 'chat.out', to: 'cap.phrase', capacity: 8, overflow: 'block' },
+      { from: 'chat.out', to: 'cap.in_txt', capacity: 8, overflow: 'block' },
     ],
   };
 }
@@ -196,7 +196,7 @@ describe('tool.workflow — gestão segura de workflows e AGENTS.md', () => {
         version: 1,
         nodes: [
           { id: 'chat', type: 'input.chat', params: {} },
-          { id: 'cap', type: 'sink.captions', params: { mode: 'callback' } },
+          { id: 'cap', type: 'out.speech', params: {} },
         ],
         edges: [{ from: 'chat.out', to: 'cap.in' }], // phrase -> tokens_parcial (PORT_TYPE_MISMATCH)
       };
@@ -574,15 +574,15 @@ describe('WA1 — integração completa input.chat -> agent.tools + tool.workflo
             },
             {
               id: 'cap',
-              type: 'sink.captions',
-              params: { mode: 'callback', showParcials: false },
+              type: 'out.speech',
+              params: {},
             },
           ],
           edges: [
             { from: 'chat.out', to: 'agente.in', capacity: 8, overflow: 'block' },
             { from: 'wf_tools.tool', to: 'agente.tools', capacity: 4, overflow: 'block' },
             { from: 'web_tools.tool', to: 'agente.tools', capacity: 4, overflow: 'block' },
-            { from: 'agente.out', to: 'cap.in', capacity: 8, overflow: 'block' },
+            { from: 'agente.out', to: 'cap.in_stream', capacity: 8, overflow: 'block' },
           ],
           bindings: {
             chat: {
@@ -603,7 +603,7 @@ describe('WA1 — integração completa input.chat -> agent.tools + tool.workflo
               __fetcher: mockFetcher,
             },
             cap: {
-              __onCaption: (c: { text: string; final: boolean }) => {
+              __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean }) => {
                 if (c.final) finals.push(c.text);
               },
             },
@@ -622,8 +622,9 @@ describe('WA1 — integração completa input.chat -> agent.tools + tool.workflo
       await rg.stop('fim-teste');
       await rg.done;
 
-      assert.equal(finals.length, 1);
-      assert.match(finals[0], /monitor-chat/);
+      // out.speech quebra por sentença: pode chegar mais de um balão final
+      assert.ok(finals.length >= 1, `esperava >=1 final, veio ${finals.length}`);
+      assert.match(finals.join(' '), /monitor-chat/);
 
       // Gate acionado apenas para workflow_save (non_readonly), não para workflow_list/web_search (readonly)
       assert.equal(gateCalls.length, 1);

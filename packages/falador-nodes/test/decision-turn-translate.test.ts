@@ -7,7 +7,7 @@ import test, { describe } from 'node:test';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { decisionLlm, turnDetector, translateLlmOmlx } from '../src/index.ts';
+import { decisionLlm, turnDetector, translateLlm } from '../src/index.ts';
 import type { NodeCtx, NodeRuntime } from '../../falador-graph/src/index.ts';
 
 type AnyCtx = NodeCtx & {
@@ -253,38 +253,22 @@ describe('turn.detector', () => {
   });
 });
 
-// ---- translate.llm.omlx ------------------------------------------------------
+// ---- translate.llm -----------------------------------------------------------
 
-describe('translate.llm.omlx', () => {
+describe('translate.llm', () => {
   test('valida params', () => {
-    assert.ok(translateLlmOmlx.validateParams!({ baseUrl: 1 }).some((e) => e.path === 'params.baseUrl'));
-    assert.ok(translateLlmOmlx.validateParams!({ targetLanguage: 1 }).some((e) => e.path === 'params.targetLanguage'));
-    assert.ok(translateLlmOmlx.validateParams!({ temperature: 'x' }).some((e) => e.path === 'params.temperature'));
-    assert.ok(translateLlmOmlx.validateParams!({ maxTokens: NaN }).some((e) => e.path === 'params.maxTokens'));
-    assert.ok(translateLlmOmlx.validateParams!({ enableThinking: 'x' }).some((e) => e.path === 'params.enableThinking'));
-    assert.equal(translateLlmOmlx.validateParams!({ baseUrl: 'http://x', model: 'm', sourceLanguage: 'en', targetLanguage: 'pt', temperature: 0, maxTokens: 10, enableThinking: false }).length, 0);
+    assert.ok(translateLlm.validateParams!({ baseUrl: 1 }).some((e) => e.path === 'params.baseUrl'));
+    assert.ok(translateLlm.validateParams!({ targetLanguage: 1 }).some((e) => e.path === 'params.targetLanguage'));
+    assert.ok(translateLlm.validateParams!({ temperature: 'x' }).some((e) => e.path === 'params.temperature'));
+    assert.ok(translateLlm.validateParams!({ maxTokens: NaN }).some((e) => e.path === 'params.maxTokens'));
+    assert.ok(translateLlm.validateParams!({ enableThinking: 'x' }).some((e) => e.path === 'params.enableThinking'));
+    assert.equal(translateLlm.validateParams!({ baseUrl: 'http://x', model: 'm', sourceLanguage: 'en', targetLanguage: 'pt', temperature: 0, maxTokens: 10, enableThinking: false }).length, 0);
   });
 
-  test('passthrough: targetLanguage desabilitado (-, none, off, vazio) emite sem HTTP', async () => {
-    const srv = await httpServer((_req, _body, res) => { res.writeHead(500); res.end('should not be called'); });
-    try {
-      for (const targetLanguage of ['-', 'none', 'off', '', '  ']) {
-        const ctx = makeCtx({ baseUrl: srv.url, targetLanguage, model: 'm' });
-        const node = translateLlmOmlx.create(ctx) as NodeRuntime;
-        await node.start();
-        await node.onInput('in', { seq: 1, ts: 1, payload: { text: 'hello', final: true }, meta: { k: 1 } } as any);
-        await waitFor(() => ctx._emitted.length >= 1, 1000);
-        assert.deepEqual(ctx._emitted[0].payload, { text: 'hello', final: true });
-        assert.equal(ctx._emitted[0].opts?.meta?.k, 1);
-        await node.stop('done');
-      }
-    } finally { await srv.close(); }
-  });
-
-  test('tradução normal via SSE emite parciais e final', async () => {
+  test('in_txt: tradução via SSE emite out_stream (parciais + final) e out_txt', async () => {
     const bodies: any[] = [];
     const thoughts: Array<{ thoughtId: string; text: string; final: boolean }> = [];
-    const srv = await httpServer((req, body, res) => {
+    const srv = await httpServer((_req, body, res) => {
       bodies.push(JSON.parse(body));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('data: {"choices":[{"delta":{"reasoning_content":"Identificar idioma"}}]}\n\n');
@@ -297,34 +281,67 @@ describe('translate.llm.omlx', () => {
       const ctx = makeCtx({ baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', temperature: 0.1, maxTokens: 256, enableThinking: false }, {
         __onThought: (ev: { thoughtId: string; text: string; final: boolean }) => thoughts.push(ev),
       });
-      const node = translateLlmOmlx.create(ctx) as NodeRuntime;
+      const node = translateLlm.create(ctx) as NodeRuntime;
       await node.start();
-      await node.onInput('in', { seq: 1, ts: 1, payload: { text: 'hello world', final: true } } as any);
-      await waitFor(() => ctx._emitted.some((e) => (e.payload as any)?.final === true), 3000);
-      const finals = ctx._emitted.filter((e) => (e.payload as any)?.final === true);
-      assert.equal(finals[finals.length - 1].payload.text, 'olá mundo');
+      await node.onInput('in_txt', { seq: 1, ts: 1, payload: 'hello world' } as any);
+      await waitFor(() => ctx._emitted.some((e) => e.port === 'out_txt'), 3000);
+      // in_txt → só out_txt, sem out_stream final
+      assert.equal(ctx._emitted.find((e) => e.port === 'out_txt')?.payload, 'olá mundo');
+      assert.ok(!ctx._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true));
       assert.equal(bodies[0].model, 'm');
-      assert.equal(bodies[0].messages[0].content, 'Translate the following text into Portuguese. Respond in text.');
+      assert.ok(String(bodies[0].messages[0].content).includes('Portuguese'));
       assert.equal(bodies[0].messages[1].content, 'Translate from English to Portuguese:\nhello world');
       assert.equal(bodies[0].stream, true);
+      assert.equal(bodies[0].no_repeat_ngram_size, 3);
       assert.equal(bodies[0].chat_template_kwargs.enable_thinking, false);
-      assert.ok((ctx._timers['translate.llm.omlx.ttftMs']?.length ?? 0) >= 1);
-      assert.ok((ctx._timers['translate.llm.omlx.totalMs']?.length ?? 0) >= 1);
+      assert.ok((ctx._timers['translate.llm.ttftMs']?.length ?? 0) >= 1);
+      assert.ok((ctx._timers['translate.llm.totalMs']?.length ?? 0) >= 1);
       assert.equal(thoughts.at(-1)?.text, 'Identificar idioma');
       assert.equal(thoughts.at(-1)?.final, true);
-      assert.equal(thoughts.at(-1)?.thoughtId, 'test-node:1');
       await node.stop('done');
     } finally { await srv.close(); }
   });
 
-  test('parcial em parcs é ignorado; phrase com final:false em modo disabled passa direto', async () => {
-    const ctx = makeCtx({ targetLanguage: '-', model: 'm' });
-    const node = translateLlmOmlx.create(ctx) as NodeRuntime;
-    await node.start();
-    await node.onInput('parcs', { seq: 1, ts: 1, payload: { text: 'partial', final: false } } as any);
-    await waitFor(() => ctx._emitted.length >= 1, 1000);
-    assert.equal((ctx._emitted[0].payload as any).final, false);
-    await node.stop('done');
+  test('in_stream: Wait-k segura início curto, LocalAgreement-2 + logprobs separam committed/draft e final grava histórico KV', async () => {
+    const bodies: any[] = [];
+    let callNum = 0;
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
+      callNum++;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (callNum === 1) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'olá meu' }, logprobs: { content: [{ token: 'olá', logprob: -0.05 }, { token: ' meu', logprob: -0.1 }] } }] })}\n\n`);
+      } else {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'olá meu amigo' }, logprobs: { content: [{ token: 'olá', logprob: -0.05 }, { token: ' meu', logprob: -0.1 }, { token: ' amigo', logprob: -1.5 }] } }] })}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, model: 'm', sourceLanguage: 'English', targetLanguage: 'Portuguese', waitK: 3 });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      // Abaixo de waitK (2 palavras) não chama LLM
+      await node.onInput('in_stream', { seq: 1, ts: 1, payload: { text: 'hello my', final: false } } as any);
+      assert.equal(bodies.length, 0);
+      // 3 palavras -> passe 1
+      await node.onInput('in_stream', { seq: 2, ts: 2, payload: { text: 'hello my dear', final: false } } as any);
+      await waitFor(() => ctx._emitted.filter((e) => e.port === 'out_stream').length >= 1, 2000);
+      assert.equal(bodies.length, 1);
+      // 4 palavras -> passe 2 (LocalAgreement-2 commita 'olá meu', segura 'amigo' no draft por logprob baixo)
+      await node.onInput('in_stream', { seq: 3, ts: 3, payload: { text: 'hello my dear friend', final: false } } as any);
+      await waitFor(() => ctx._emitted.filter((e) => e.port === 'out_stream').length >= 2, 2000);
+      assert.equal(bodies.length, 2);
+      const secondEmit = ctx._emitted.filter((e) => e.port === 'out_stream')[1]?.payload as any;
+      assert.equal(secondEmit.committed, 'olá meu');
+      assert.equal(secondEmit.draft, 'amigo');
+      // final igual ao último passe concluído: reaproveita sem nova chamada HTTP e emite out_stream(final:true)
+      await node.onInput('in_stream', { seq: 4, ts: 4, payload: { text: 'hello my dear friend', final: true } } as any);
+      assert.equal(bodies.length, 2, 'reaproveitou último passe sem chamar HTTP');
+      await waitFor(() => ctx._emitted.some((e) => e.port === 'out_stream' && (e.payload as any)?.final === true && (e.payload as any)?.text === 'olá meu amigo'), 2000);
+      assert.ok(!ctx._emitted.some((e) => e.port === 'out_txt'));
+      await node.stop('done');
+    } finally { await srv.close(); }
   });
 
   test('interrupt aborta sem final e incrementa contador', async () => {
@@ -337,15 +354,64 @@ describe('translate.llm.omlx', () => {
     });
     try {
       const ctx = makeCtx({ baseUrl: srv.url, model: 'm', targetLanguage: 'Portuguese' });
-      const node = translateLlmOmlx.create(ctx) as NodeRuntime;
+      const node = translateLlm.create(ctx) as NodeRuntime;
       await node.start();
-      const p = node.onInput('in', { seq: 1, ts: 1, payload: { text: 'hello', final: true } } as any);
-      await waitFor(() => ctx._emitted.length >= 1, 3000);
+      const p = node.onInput('in_txt', { seq: 1, ts: 1, payload: 'hello' } as any);
+      await waitFor(() => release !== null, 3000);
       node.onControl?.({ kind: 'interrupt', scope: 'node' } as any);
       release?.();
       await p;
-      assert.ok(!ctx._emitted.some((e) => (e.payload as any)?.final === true));
-      assert.equal(ctx._counters['translate.llm.omlx.interrupted'], 1);
+      assert.ok(!ctx._emitted.some((e) => e.port === 'out_txt'));
+      assert.equal(ctx._counters['translate.llm.interrupted'], 1);
+      await node.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('translategemma: auto-detecta sourceLanguage (<1ms) e envia content estruturado sem system role', async () => {
+    const bodies: any[] = [];
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"Hello world"}}]}\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, model: 'mlx-community/translategemma-4b-it-4bit', sourceLanguage: '', targetLanguage: 'English' });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      await node.onInput('in_txt', { seq: 1, ts: 1, payload: 'Olá, não está tudo bem com você?' } as any);
+      await waitFor(() => ctx._emitted.some((e) => e.port === 'out_txt'), 3000);
+      assert.equal(bodies[0].messages.length, 1);
+      assert.equal(bodies[0].messages[0].role, 'user');
+      assert.deepEqual(bodies[0].messages[0].content, [
+        { type: 'text', source_lang_code: 'pt', target_lang_code: 'en', text: 'Olá, não está tudo bem com você?' },
+      ]);
+      await node.stop('done');
+    } finally { await srv.close(); }
+  });
+
+  test('hy-mt: usa prompt direto sem system e sampling top_p=0.6, top_k=20, repetition_penalty=1.05', async () => {
+    const bodies: any[] = [];
+    const srv = await httpServer((_req, body, res) => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"Olá mundo"}}]}\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+    try {
+      const ctx = makeCtx({ baseUrl: srv.url, model: 'mlx-community/Hy-MT2-1.8B-8bit', sourceLanguage: '', targetLanguage: 'Portuguese' });
+      const node = translateLlm.create(ctx) as NodeRuntime;
+      await node.start();
+      await node.onInput('in_txt', { seq: 1, ts: 1, payload: 'Hello world' } as any);
+      await waitFor(() => ctx._emitted.some((e) => e.port === 'out_txt'), 3000);
+      assert.equal(bodies[0].messages.length, 1);
+      assert.equal(bodies[0].messages[0].role, 'user');
+      assert.equal(bodies[0].messages[0].content, 'Translate the following text into Portuguese. Note that you should only output the translated result without any additional explanation:\n\nHello world');
+      assert.equal(bodies[0].top_p, 0.6);
+      assert.equal(bodies[0].top_k, 20);
+      assert.equal(bodies[0].repetition_penalty, 1.05);
       await node.stop('done');
     } finally { await srv.close(); }
   });

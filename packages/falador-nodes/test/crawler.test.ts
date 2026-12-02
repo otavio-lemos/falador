@@ -450,12 +450,12 @@ describe('tool.crawler — scraping / crawler BFS zero-deps com anti-SSRF', () =
                 maxSteps: 3,
               },
             },
-            { id: 'cap', type: 'sink.captions', params: { mode: 'callback', showParcials: false } },
+            { id: 'cap', type: 'out.speech', params: {} },
           ],
           edges: [
             { from: 'chat.out', to: 'agent.in', capacity: 8, overflow: 'block' },
             { from: 'crawler.tool', to: 'agent.tools', capacity: 4, overflow: 'block' },
-            { from: 'agent.out', to: 'cap.in', capacity: 8, overflow: 'block' },
+            { from: 'agent.out', to: 'cap.in_stream', capacity: 8, overflow: 'block' },
           ],
           bindings: {
             chat: {
@@ -466,7 +466,7 @@ describe('tool.crawler — scraping / crawler BFS zero-deps com anti-SSRF', () =
             crawler: { __fetcher: linearFetcher },
             agent: { __onAgentStep: (ev: AgentStepEvent) => steps.push(ev) },
             cap: {
-              __onCaption: (c: { text: string; final: boolean }) => {
+              __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean }) => {
                 if (c.final) finals.push(c.text);
               },
             },

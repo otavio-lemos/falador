@@ -50,7 +50,7 @@ import {
 } from '@carbon/icons-react';
 import type { Runner, Gate, AgentStep, Caption, AuditEvent } from '../useRunner';
 import { exportSession, gateAction, setAudioMute, type Flow, type ContextDoc, type ServiceStatusMap } from '../api';
-import { CATEGORIES, accentOf, isAsrLfm3Model, runtimePortOfNode, serviceColor, serviceOfNode } from '../data';
+import { CATEGORIES, accentOf, isAsrLfm3Model, runtimePortOfNode, serviceColor, serviceOfNode, SHORT_NAMES } from '../data';
 import { openPopout, type PopoutPanel } from '../popout';
 import {
   deriveStages,
@@ -63,6 +63,8 @@ import {
   isAsrModel,
   isVoiceOutputModel,
   isDecisionModel,
+  isTranslationModel,
+  voiceOptionsForModel,
   DEFAULT_LLM_MODEL,
   DEFAULT_DECISION_MODEL,
   type Stage,
@@ -73,6 +75,7 @@ import { Markdown, downloadMarkdown, reportMarkdown } from '../components/Markdo
 
 const WEBHOOK_STORAGE_KEY = 'falador.webhookUrl';
 const THOUGHTS_STORAGE_KEY = 'falador.showThoughts';
+const ENABLED_NODES_STORAGE_KEY = 'falador.enabledNodes';
 // PROMPT FALADOR — 10 prompts pré-definidos para especialista-ti
 const TASK_MODE_ITEMS = [
   { id: 'asr', label: 'ASR (fala→texto)' },
@@ -143,7 +146,7 @@ interface Props {
   onToggleMicMute: () => void;
   models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
   apps: string[];
-  mics?: { id: number; name: string; sampleRate: number }[];
+  mics: { id: number; name: string; sampleRate: number }[];
   contextDocs: ContextDoc[];
   onUploadDoc: (file: File, tags?: string[]) => void;
   onRemoveDoc: (name: string) => void;
@@ -208,9 +211,15 @@ interface ConversationEntry {
   gateTool?: string;
 }
 
-function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] }, apps: string[]): Item[] {
+function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[]; streaming?: string[]; translation?: string[] }, apps: string[]): Item[] {
   const typeById = new Map<string, string>((models.details ?? []).map((d) => [d.id, d.model_type]));
   const mType = (id: string) => typeById.get(id);
+  if (stage.kind === 'asr-mode') {
+    return [
+      { id: 'stream', label: 'Stream' },
+      { id: 'full', label: 'Full' },
+    ];
+  }
   if (stage.kind === 'approve-mode') {
     return [
       { id: 'ask_all', label: 'A · Perguntar tudo' },
@@ -244,8 +253,8 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
     // primary dropdown = origem de captura
     if (stage.param === 'backend') {
       return [
-        { id: 'apps', label: 'Aplicações' },
-        { id: 'mic', label: 'Microfone' },
+        { id: 'apps', label: 'Apps' },
+        { id: 'mic', label: 'Mic' },
         { id: 'chat', label: 'Chat' },
       ];
     }
@@ -260,21 +269,27 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
   }
   let vals: string[] = [];
   if (stage.kind === 'model-asr') {
-    // Transcrição streaming (asr.realtime): modelos audio_stt do /v1/models + cache local com pesos
-    const omlxAsr = models.omlx.filter((m) => isAsrModel(m, mType(m)) && !/lfm.*audio/i.test(m));
-    const cacheAsr = models.cache.filter((m) => isAsrModel(m) && /voxtral|nemotron.*asr/i.test(m));
-    vals = [...omlxAsr, ...cacheAsr.filter((m) => !omlxAsr.includes(m))];
+    const all = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
+    const asr = all.filter((m) => isAsrModel(m, mType(m)));
+    // Capacidade vem do server (create_streaming_session), não do nome do modelo.
+    const streamers = models.streaming ?? [];
+    const mode = String((stage as Stage & { mode?: string }).mode ?? 'stream');
+    vals = mode === 'full' ? asr : asr.filter((m) => streamers.includes(m));
+    if (vals.length === 0) vals = asr;
   } else if (stage.kind === 'model-asr-lfm3') {
     const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
     vals = combined.filter((m) => isAsrLfm3Model(m));
-    if (vals.length === 0) vals = ['LiquidAI--LFM3-Audio-2B-MLX-8bit'];
+
   } else if (stage.kind === 'model-tts') {
     const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
     vals = combined.filter((m) => isVoiceOutputModel(m, mType(m)));
-    if (vals.length === 0) vals = ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit'];
-  } else if (stage.kind === 'model-llm' || stage.kind === 'model-translate') {
+    if (vals.length === 0) vals = ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit', 'mlx-community/Kokoro-82M-bf16'];
+  } else if (stage.kind === 'model-translate') {
+    const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
+    vals = combined.filter((m) => isTranslationModel(m, models.translation));
+  } else if (stage.kind === 'model-llm') {
     vals = models.omlx.filter((m) => isTextModel(m, mType(m)));
-    if (vals.length === 0 && stage.kind === 'model-llm') vals = [DEFAULT_LLM_MODEL];
+    if (vals.length === 0) vals = [DEFAULT_LLM_MODEL];
   } else if (stage.kind === 'model-decision') {
     const dec = models.omlx.filter((m) => isDecisionModel(m, mType(m)));
     vals = stage.nodeType === 'decision.llm' ? [...dec, ...models.omlx.filter((m) => isTextModel(m, mType(m)))] : dec;
@@ -291,43 +306,45 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
     }
   }
 
-  // SÓ mantém stage.value se o omlx estiver offline (models.omlx vazio) ou se o modelo existir de fato nos modelos descobertos.
-  // Assim, um modelo deletado que ficou salvo no JSON do workflow NÃO fica fantasma no topo do dropdown causando HTTP 404.
-  const isAvailableInOmlx =
-    models.omlx.length === 0 ||
-    models.omlx.some((m) => m === stage.value || shortModel(m) === shortModel(stage.value));
   const isDisabledVal = !stage.value || stage.value === '-' || stage.value === '—';
-  const validCurrent = !isDisabledVal && (
+  const isModelStage =
     stage.kind === 'model-asr' ||
     stage.kind === 'model-asr-lfm3' ||
     stage.kind === 'model-tts' ||
-    ((stage.kind === 'model-llm' || stage.kind === 'model-translate') && isAvailableInOmlx && isTextModel(stage.value, mType(stage.value))) ||
-    (stage.kind === 'model-decision' && isAvailableInOmlx && (isDecisionModel(stage.value, mType(stage.value)) || (stage.nodeType === 'decision.llm' && isTextModel(stage.value, mType(stage.value)))))
-  );
-  if (validCurrent && !items.some((i) => i.id === stage.value || i.label === shortModel(stage.value))) {
+    stage.kind === 'model-llm' ||
+    stage.kind === 'model-translate' ||
+    stage.kind === 'model-decision';
+  if (!isDisabledVal && isModelStage && !items.some((i) => i.id === stage.value || i.label === shortModel(stage.value))) {
     const label = shortModel(stage.value);
     const filtered = items.filter((i) => i.label !== label);
     filtered.unshift({ id: stage.value, label });
-    if (stage.kind === 'model-translate') {
-      return [{ id: '-', label: '— (desabilitado)' }, ...filtered];
-    }
     if (stage.kind === 'model-tts') {
       return [{ id: '-', label: '— (só escrever)' }, ...filtered];
     }
     return filtered;
   }
   if (stage.kind === 'model-translate') {
-    if (items.length === 0) items.push({ id: DEFAULT_LLM_MODEL, label: shortModel(DEFAULT_LLM_MODEL) });
-    return [{ id: '-', label: '— (desabilitado)' }, ...items];
+    if (items.length === 0) {
+      items.push(
+        { id: 'Hy-MT2-1.8B-8bit', label: shortModel('Hy-MT2-1.8B-8bit') },
+        { id: 'translategemma-4b-it-4bit', label: shortModel('translategemma-4b-it-4bit') },
+      );
+    }
+    return items;
   }
   if (stage.kind === 'model-tts') {
     if (items.length === 0) {
       items.push(
         { id: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', label: shortModel('LiquidAI--LFM3-Audio-2B-MLX-8bit') },
         { id: 'LFM3-Omni-2B-MLX-8bit', label: shortModel('LFM3-Omni-2B-MLX-8bit') },
+        { id: 'mlx-community/Kokoro-82M-bf16', label: shortModel('mlx-community/Kokoro-82M-bf16') },
       );
     }
     return [{ id: '-', label: '— (só escrever)' }, ...items];
+  }
+  // Fallback não vaza o valor do modo ('stream'/'full') como se fosse um modelo.
+  if ((stage.kind as any) === 'model-asr' || (stage.kind as any) === 'model-asr-lfm3') {
+    return items;
   }
   return items.length ? items : [{ id: stage.value || '—', label: stage.value || '—' }];
 }
@@ -430,6 +447,12 @@ function riskTagType(decision?: string): 'green' | 'warm-gray' | 'red' | 'magent
 
 type ChatTagType = 'gray' | 'cyan' | 'green' | 'blue' | 'purple' | 'teal' | 'red' | 'magenta' | 'warm-gray';
 
+function mKindHasExtraTag(kind: string, tag: string): boolean {
+  if (!tag) return false;
+  if (kind === 'stt' || kind === 'agent' || kind === 'user' || kind === 'audio') return false;
+  return true;
+}
+
 // Shell ÚNICO de toda ocorrência na conversa (referência do dono, 2026-11-23):
 // barra de acento, avatar, papel em negrito, Tag, hora e corpo. Vale para mensagem,
 // transcrição, resposta, áudio, passo, decisão, erro e aprovação.
@@ -471,7 +494,7 @@ function ChatCard({
       <div className="live-chat-block-body">
         {ts != null && <time className="live-chat-entry-time">{new Date(ts).toLocaleTimeString()}</time>}
         <strong className="live-chat-entry-role">{role}</strong>
-        {tag ? <Tag type={tagType} size="sm">{tag}</Tag> : null}
+        {tag && mKindHasExtraTag(kind, tag) ? <Tag type={tagType} size="sm">{tag}</Tag> : null}
         {aiLabel && (
           <AILabel kind="inline" size="mini" autoAlign>
             <AILabelContent>
@@ -489,7 +512,7 @@ function ChatCard({
 export function LiveView({
   runner, flow, scenarioName, theme, onToggleTheme,
   inputMode, outputMode, inputResetTick = 0, onToggleMicMute,
-  models, apps, contextDocs,
+  models, apps, mics, contextDocs,
   onUploadDoc, onRemoveDoc, onStart, onStop, flows, currentFlow,
   onSwitchFlow, onUpdateStage, onRegenerate, onServiceStatus, onNotify, onGoBuilder, onExit, onReset, resetSignal, popout, popoutServiceId,
 }: Props) {
@@ -532,6 +555,27 @@ export function LiveView({
   const [showThoughts, setShowThoughts] = useState(() => {
     try { return localStorage.getItem(THOUGHTS_STORAGE_KEY) === 'true'; } catch { return false; }
   });
+  const [enabledNodes, setEnabledNodes] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(ENABLED_NODES_STORAGE_KEY);
+      if (raw) return new Set(JSON.parse(raw));
+    } catch { /* ignore */ }
+    return new Set<string>();  // vazio = todos habilitados
+  });
+  const toggleNode = (nodeId: string) => {
+    setEnabledNodes((prev) => {
+      const allIds = flow.nodes.filter(n => n.enabled !== false).map(n => n.id);
+      // vazio = todos habilitados; ao desabilitar um, expande para todos exceto esse
+      const current = prev.size === 0 ? new Set(allIds) : new Set(prev);
+      if (current.has(nodeId)) current.delete(nodeId);
+      else current.add(nodeId);
+      // se todos habilitados, volta ao Set vazio (= todos)
+      const next = current.size === allIds.length ? new Set<string>() : current;
+      try { localStorage.setItem(ENABLED_NODES_STORAGE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+      return next;
+    });
+  };
+  const isNodeEnabled = (nodeId: string) => enabledNodes.size === 0 || enabledNodes.has(nodeId);
   const [docsOpen, setDocsOpen] = useState(false);
   const [uploadTags, setUploadTags] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
@@ -626,8 +670,8 @@ export function LiveView({
   const hasGate = flow.nodes.some(
     (n) => n.type === 'human.approve' || (n.type === 'agent.tools' && n.params.approvalPolicy !== 'never'),
   );
-  const hasInput = flow.nodes.some((n) => n.type === 'capture.ffmpeg' || n.type === 'input.chat');
-  const hasTTS = flow.nodes.some((n) => n.type === 'tts.sts' || (n.type === 'sink.captions' && n.params?.outputMode === 'speak'));
+  const hasInput = flow.nodes.some((n) => n.type === 'capture' || n.type === 'input.chat');
+  const hasTTS = flow.nodes.some((n) => n.type === 'tts.sts' || n.type === 'out.speech');
   const hasLLM = flow.nodes.some((n) => n.type === 'llm.omlx' || n.type === 'agent.tools');
   const execNodes = flow.nodes.filter((n) => n.type === 'exec.command' || n.type === 'tool.mcp');
   const hasExec = execNodes.length > 0;
@@ -766,19 +810,20 @@ export function LiveView({
     setDocsOpen(false);
   }, [resetSignal]);
 
-  const chatNode = flow.nodes.find((n) => n.type === 'input.chat' || n.type === 'capture.ffmpeg');
+  const chatNode = flow.nodes.find((n) => n.type === 'input.chat' || n.type === 'capture');
   const captureAppNode = flow.nodes.find(
-    (n) => n.type === 'capture.ffmpeg' && typeof n.params.input === 'string' && n.params.input.trim(),
+    (n) => n.type === 'capture' && typeof n.params.input === 'string' && n.params.input.trim(),
   );
   const captureApp = typeof captureAppNode?.params.input === 'string' ? captureAppNode.params.input : '';
   const chatPlaceholder = chatNode
-    ? ((typeof chatNode.params?.placeholder === 'string' && chatNode.params.placeholder.trim()) ||
-      'Digite sua mensagem ou comando (Enter para enviar)...')
+    ? 'Digite sua mensagem ou comando (Enter para enviar)...'
     : 'Este workflow não possui entrada (Input).';
 
   // Conversa única: texto, STT, respostas, áudio e pensamento derivados dos eventos
   // e dos nós realmente presentes no workflow — sem papéis ou mensagens fixas.
-  const suggestionCaption = lastOf(sinks.suggestion);
+  const suggestionCaption = [...runner.captions].reverse().find(
+    (c) => c.kind !== 'stt' && !sinks.transcription.has(c.nodeId),
+  );
   const transcriptionCaption = [...runner.captions].reverse().find(
     (c) => c.kind === 'stt' || sinks.transcription.has(c.nodeId),
   );
@@ -795,8 +840,10 @@ export function LiveView({
     const label = (nodeId: string) => names.get(nodeId)?.label ?? nodeId;
     const sourceLabel = (sinkId: string) => label(directParent.get(sinkId) ?? sinkId);
     const pushLive = (caption: Caption, kind: 'stt' | 'agent') => {
-      const sourceId = directParent.get(caption.nodeId) ?? caption.nodeId;
+      const isSink = nodes.get(caption.nodeId)?.type === 'out.speech';
+      const sourceId = isSink ? (directParent.get(caption.nodeId) ?? caption.nodeId) : caption.nodeId;
       const source = nodes.get(sourceId);
+      const isTranslate = source?.type === 'translate.llm' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined);
       items.push({
         id: `${kind}-live-${caption.nodeId}`,
         kind,
@@ -804,11 +851,11 @@ export function LiveView({
         title: label(sourceId),
         subtitle: kind === 'stt'
           ? (source?.type === 'asr.realtime.translate' ? 'STT + tradução · ao vivo' : 'STT · ao vivo')
-          : 'Resposta · ao vivo',
+          : (isTranslate ? 'Tradução · ao vivo' : 'Resposta · ao vivo'),
         text: caption.text,
         ts: caption.ts,
         live: true,
-        tag: kind === 'stt' ? (captureApp || 'ASR') : 'Resposta',
+        tag: kind === 'stt' ? (captureApp || 'ASR') : (isTranslate ? 'Tradução' : 'Resposta'),
         nodeType: source?.type,
       });
     };
@@ -823,24 +870,26 @@ export function LiveView({
     for (const [i, c] of runner.captions.entries()) {
       if (!c.final) continue;
       const isStt = c.kind === 'stt' || sinks.transcription.has(c.nodeId);
-      if (!isStt && !sinks.suggestion.has(c.nodeId)) continue;
-      const sourceId = directParent.get(c.nodeId) ?? c.nodeId;
+      const isSink = nodes.get(c.nodeId)?.type === 'out.speech';
+      if (isSink && !isStt && !sinks.suggestion.has(c.nodeId)) continue;
+      const sourceId = isSink ? (directParent.get(c.nodeId) ?? c.nodeId) : c.nodeId;
       const source = nodes.get(sourceId);
+      if (isSink && source?.type === 'input.chat') continue;
       items.push({
         id: `caption-${c.ts}-${i}`,
         kind: isStt ? 'stt' : 'agent',
         nodeId: sourceId,
-        title: sourceLabel(c.nodeId),
+        title: isSink ? sourceLabel(c.nodeId) : label(c.nodeId),
         subtitle: isStt
           ? (source?.type === 'asr.realtime.translate' ? 'STT + tradução' : 'STT')
-          : source?.type === 'translate.llm.omlx' || source?.type === 'translate.llm.splash' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
+          : source?.type === 'translate.llm' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
             ? 'Tradução'
             : 'Resposta',
         text: c.text,
         ts: c.ts,
         tag: isStt
           ? (captureApp || (source?.type === 'asr.realtime.translate' ? 'Tradução' : 'ASR'))
-          : (source?.type === 'agent.tools' ? 'Especialista' : source?.type === 'translate.llm.omlx' || source?.type === 'translate.llm.splash' ? 'Tradução' : 'Resposta'),
+          : (source?.type === 'agent.tools' ? 'Especialista' : source?.type === 'translate.llm' ? 'Tradução' : 'Resposta'),
         nodeType: source?.type,
       });
     }
@@ -866,7 +915,7 @@ export function LiveView({
       if (ev.type !== 'node_error' || ev.code !== 'log_info') continue;
       const text = String(ev.message ?? '').trim();
       if (!text) continue;
-      const isCaptionSpeak = type === 'sink.captions' && (text.startsWith('fala:') || text.startsWith('playback ok'));
+      const isCaptionSpeak = type === 'out.speech' && (text.startsWith('fala:') || text.startsWith('playback ok'));
       if (type !== 'tts.sts' && type !== 'sink.playback' && !isCaptionSpeak) continue;
       const isTts = type === 'tts.sts' || text.startsWith('fala:');
       items.push({
@@ -952,8 +1001,8 @@ export function LiveView({
     }
     if (liveStt) pushLive(liveStt, 'stt');
     if (liveAgent) pushLive(liveAgent, 'agent');
-    return items.sort((a, b) => a.ts - b.ts);
-  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode]);
+    return items.filter((it) => isNodeEnabled(it.nodeId)).sort((a, b) => a.ts - b.ts);
+  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode, enabledNodes]);
 
   const latestPlan = useMemo(() => {
     for (let i = runner.audit.length - 1; i >= 0; i--) {
@@ -1449,7 +1498,7 @@ export function LiveView({
     }
     if (active.size === 0) {
       for (const n of flow.nodes) {
-        if (n.enabled !== false && (n.type === 'capture.ffmpeg' || n.type === 'input.chat')) {
+        if (n.enabled !== false && (n.type === 'capture' || n.type === 'input.chat')) {
           active.add(n.id);
         }
       }
@@ -1820,6 +1869,8 @@ export function LiveView({
         resetSignal={resetSignal}
         thoughtsOn={showThoughts}
         thoughts={runner.thoughts}
+        enabledNodes={enabledNodes}
+        onToggleNode={toggleNode}
         onToggleThoughts={(next) => {
           setShowThoughts(next);
           try { localStorage.setItem(THOUGHTS_STORAGE_KEY, String(next)); } catch { /* ignore */ }
@@ -2021,14 +2072,29 @@ export function LiveView({
                   ? (s.isDefault ? outputMode : s.value)
                   : primaryValue;
               const isDual = Boolean(s.secondaryParam);
-              const langItems = isDual
-                ? s.secondaryKind === 'transport'
-                  ? [{ id: 'local', label: 'Local' }, { id: 'ssh', label: 'SSH' }]
-                  : supportedLanguagesForModel(
-                      s.kind === 'voice' ? 'LFM3-Audio' : s.value,
-                      s.secondaryKind === 'language-optional',
-                    )
+              // Input tem segundo dropdown dependente: Apps → qual app · Mic → qual entrada
+              const isSourceSec = s.secondaryKind === 'app' || s.secondaryKind === 'mic';
+              const sourceSecItems =
+                s.secondaryKind === 'mic'
+                  ? [{ id: '', label: 'Padrão do sistema' }, ...mics.map((m) => ({ id: m.name, label: m.name }))]
+                  : [{ id: '', label: 'Todas' }, ...apps.map((a) => ({ id: a, label: a }))];
+              const rawLangItems = isDual
+                ? isSourceSec
+                  ? sourceSecItems
+                  : s.secondaryKind === 'asr-model'
+                    ? stageItems({ ...s, kind: 'model-asr', value: String(s.secondaryValue ?? ''), mode: String(s.value ?? 'stream') }, models, apps)
+                    : s.secondaryKind === 'transport'
+                    ? [{ id: 'local', label: 'Local' }, { id: 'ssh', label: 'SSH' }]
+                    : s.secondaryKind === 'voice'
+                      ? voiceOptionsForModel(s.value)
+                      : supportedLanguagesForModel(
+                          s.kind === 'voice' ? 'LFM3-Audio' : s.value,
+                          s.secondaryKind === 'language-optional',
+                        )
                 : [];
+              const langItems = s.nodeType === 'translate.llm' && s.secondaryParam === 'sourceLanguage'
+                ? rawLangItems.map((it) => (it.id === '' ? { id: '', label: '— (auto-detect)' } : it))
+                : rawLangItems;
               const curLang = s.secondaryValue === '-' || s.secondaryValue === '—' ? '' : (s.secondaryValue ?? '');
               const langDisabled =
                 (s.kind === 'model-translate' || s.kind === 'model-tts') &&
@@ -2088,9 +2154,9 @@ export function LiveView({
                         id={`stage-${s.key}-sec`}
                         className={`stage-sec-select ${s.secondaryParam === 'transport' ? 'stage-sec-select--ssh' : ''}`}
                         size="sm"
-                        titleText={s.secondaryLabel ?? 'Idioma'}
+                        titleText={isSourceSec ? (s.secondaryKind === 'mic' ? 'Mic' : 'Apps') : (s.secondaryLabel ?? 'Idioma')}
                         hideLabel
-                        label={s.secondaryLabel ?? 'Idioma'}
+                        label={isSourceSec ? (s.secondaryKind === 'mic' ? 'Mic' : 'Apps') : (s.secondaryLabel ?? 'Idioma')}
                         disabled={langDisabled}
                         items={finalLangItems}
                         itemToString={(it) => (it ? it.label : '')}
@@ -2104,7 +2170,58 @@ export function LiveView({
                         }
                       />
                     )}
-                    {s.tertiaryParam && (
+                    {s.tertiaryParam && (s.tertiaryKind === 'language-optional' || s.tertiaryKind === 'language-required') && (() => {
+                      const terLang = s.tertiaryValue === '-' || s.tertiaryValue === '—' || !s.tertiaryValue ? 'Portuguese' : s.tertiaryValue;
+                      const terBase = supportedLanguagesForModel(s.value, false);
+                      const terItems = terLang && !terBase.some((l) => l.id === terLang)
+                        ? [{ id: terLang, label: terLang }, ...terBase]
+                        : terBase;
+                      return (
+                        <Dropdown
+                          id={`stage-${s.key}-ter`}
+                          className="stage-sec-select"
+                          size="sm"
+                          titleText="Lang out"
+                          hideLabel
+                          label="Lang out"
+                          disabled={langDisabled}
+                          items={terItems}
+                          itemToString={(it) => (it ? it.label : '')}
+                          selectedItem={
+                            langDisabled
+                              ? disabledLangItem
+                              : (terItems.find((i) => i.id === terLang) ?? terItems[0])
+                          }
+                          onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.tertiaryParam!, selectedItem.id)}
+                        />
+                      );
+                    })()}
+                    {s.tertiaryParam && s.tertiaryKind === 'playback-rate' && (() => {
+                      const rateItems = [
+                        { id: '0.75', label: '0.75x' },
+                        { id: '1', label: '1.0x' },
+                        { id: '1.25', label: '1.25x' },
+                        { id: '1.5', label: '1.5x' },
+                        { id: '1.75', label: '1.75x' },
+                        { id: '2', label: '2.0x' },
+                      ];
+                      const curRate = String(Number(s.tertiaryValue ?? 1.25));
+                      return (
+                        <Dropdown
+                          id={`stage-${s.key}-ter`}
+                          className="stage-sec-select"
+                          size="sm"
+                          titleText="Velocidade"
+                          hideLabel
+                          label="Velocidade"
+                          items={rateItems}
+                          itemToString={(it) => (it ? it.label : '')}
+                          selectedItem={rateItems.find((i) => i.id === curRate) ?? rateItems[2]}
+                          onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.tertiaryParam!, Number(selectedItem.id))}
+                        />
+                      );
+                    })()}
+                    {s.tertiaryParam && s.tertiaryKind !== 'language-optional' && s.tertiaryKind !== 'language-required' && s.tertiaryKind !== 'playback-rate' && (
                       <Dropdown
                         id={`stage-${s.key}-ter`}
                         className="stage-sec-select"

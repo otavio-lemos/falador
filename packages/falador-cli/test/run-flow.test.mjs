@@ -99,7 +99,7 @@ test('--catalog: uma linha JSON, catálogo completo e saídas dinâmicas marcada
   assert.equal(lines.length, 1, '--catalog deve emitir exatamente uma linha');
   const cat = JSON.parse(lines[0]);
   assert.equal(cat.type, 'catalog');
-  assert.equal(cat.nodes.length, 26, `esperado 26 nós (seamless/streaming removidos 2026-11-30), veio ${cat.nodes.length}`);
+  assert.equal(cat.nodes.length, 25, `esperado 25 nós, veio ${cat.nodes.length}`);
   for (const n of cat.nodes) {
     assert.equal(typeof n.type, 'string');
     assert.ok(Array.isArray(n.inputs) && Array.isArray(n.outputs), `${n.type} sem portas`);
@@ -172,9 +172,9 @@ test('stdin reset_history responde history_reset; chat_input responde chat_sent'
     stopWhenSourcesDone: false,
     nodes: [
       { id: 'chat', type: 'input.chat', params: { initialMessage: '' } },
-      { id: 'cap', type: 'sink.captions' },
+      { id: 'cap', type: 'out.speech', params: {} },
     ],
-    edges: [{ from: 'chat.out', to: 'cap.phrase' }],
+    edges: [{ from: 'chat.out', to: 'cap.in_txt' }],
   };
   const p = writeFlow(flow);
   const seen = [];
@@ -189,8 +189,9 @@ test('stdin reset_history responde history_reset; chat_input responde chat_sent'
     child.on('close', (code) => { clearTimeout(t); resolve(code); });
   });
   try {
-    // espera o run assentar antes de falar no stdin
+    // espera o run assentar antes de falar no stdin; muta p/ out.speech emitir caption sem TTS
     await new Promise((r) => setTimeout(r, 700));
+    child.stdin.write(JSON.stringify({ type: 'audio_mute', muted: true }) + '\n');
     child.stdin.write(JSON.stringify({ type: 'reset_history', nodeId: '*' }) + '\n');
     child.stdin.write(JSON.stringify({ type: 'chat_input', nodeId: '*', text: 'olá runner' }) + '\n');
     await new Promise((r) => setTimeout(r, 700));
@@ -213,16 +214,16 @@ test('reasoning_content vira thought NDJSON cumulativo, sem poluir caption', asy
     nodes: [
       { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'pergunta' } },
       { id: 'llm', type: 'llm.omlx', params: { baseUrl: srv.url, model: 'm', enableThinking: true } },
-      { id: 'cap', type: 'sink.captions' },
+      { id: 'cap', type: 'out.speech', params: {} },
     ],
     edges: [
       { from: 'src.out', to: 'llm.in' },
-      { from: 'llm.out', to: 'cap.in' },
+      { from: 'llm.out', to: 'cap.in_stream' },
     ],
   };
   try {
     const p = writeFlow(flow);
-    const r = await runCli([p]);
+    const r = await runCli([p], { stdinLines: [JSON.stringify({ type: 'audio_mute', muted: true })] });
     assert.equal(r.code, 0, `stderr: ${r.stderr}`);
     const events = parseNdjson(r.stdout);
     const thought = events.filter((e) => e.type === 'thought').at(-1);
@@ -255,19 +256,21 @@ test('SIGTERM encerra em menos de 3 s (host usa esse prazo no /api/stop)', async
   assert.ok(ms < 3000, `levou ${ms} ms`);
 });
 
-test('capture.ffmpeg com backend chat recebe stdin chat_input, emite chat_sent e caption via out_text, e encerra limpo no SIGTERM', async () => {
+test('capture com backend chat recebe stdin chat_input, emite chat_sent e caption via out, e encerra limpo no SIGTERM', async () => {
   const flow = {
     version: 1,
     stopWhenSourcesDone: false,
     nodes: [
-      { id: 'inp', type: 'capture.ffmpeg', params: { backend: 'chat', sckPath: '/nao/existe/capture' } },
-      { id: 'cap', type: 'sink.captions' },
+      { id: 'inp', type: 'capture', params: { backend: 'chat' } },
+      { id: 'cap', type: 'out.speech', params: {} },
     ],
-    edges: [{ from: 'inp.out_text', to: 'cap.phrase' }],
+    edges: [{ from: 'inp.out_txt', to: 'cap.in_txt' }],
   };
   const p = writeFlow(flow);
   const seen = [];
   const child = spawn(process.execPath, [CLI, p], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // out.speech mudo: caption sai sem TTS (nenhum sidecar no teste)
+  child.stdin.write(JSON.stringify({ type: 'audio_mute', muted: true }) + '\n');
   let out = '';
   let buf = '';
   const waitForEvent = (pred, label, timeoutMs = 10_000) =>
@@ -311,7 +314,7 @@ test('capture.ffmpeg com backend chat recebe stdin chat_input, emite chat_sent e
     child.stdin.write(JSON.stringify({ type: 'chat_input', nodeId: 'inp', text: 'olá capture unificado' }) + '\n');
     await waitForEvent(
       (e) => e.type === 'caption' && e.nodeId === 'cap' && String(e.text).includes('olá capture unificado'),
-      'caption via out_text',
+      'caption via out',
     );
     child.kill('SIGTERM');
     const code = await done;
@@ -386,7 +389,7 @@ test('gate_action com rejectionText registra a mensagem recusada no stream', asy
 test('apps/tui/flows contém os workflows canônicos e todos passam em validateFlow sem modo legado', () => {
   const flowsDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'tui', 'flows');
   const jsonFiles = readdirSync(flowsDir).filter((f) => !f.startsWith('.') && f.endsWith('.json')).sort();
-  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'tradutor-bloqueio.json', 'tradutor-omni.json', 'tradutor.json']);
+  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'transcript-translate-speech.json', 'transcript-translate.json', 'transcript.json']);
   const reg = registerFaladorNodes(createRegistry())
     .register(sourceTone)
     .register(pipeDelay)
@@ -396,7 +399,7 @@ test('apps/tui/flows contém os workflows canônicos e todos passam em validateF
     const raw = JSON.parse(readFileSync(join(flowsDir, file), 'utf-8'));
     const bindings = {};
     for (const n of raw.nodes ?? []) {
-      if (n.type === 'sink.captions') bindings[n.id] = { __onCaption: () => {} };
+      if (n.type === 'out.speech') bindings[n.id] = { __onCaption: () => {}, __isAudioMuted: () => true };
       if (n.type === 'human.approve' || n.type === 'agent.tools' || n.type === 'exec.command') {
         bindings[n.id] = { ...(bindings[n.id] ?? {}), __gate: { request: async () => null } };
       }
@@ -425,21 +428,22 @@ test('human.approve.params.mode controla roteamento decision.llm -> human.approv
           type: 'decision.llm',
           params: { baseUrl, model: 'd1', mode: 'systemone', options: ['auto', 'humano'], defaultOption: 'humano' },
         },
-        { id: 'out_auto', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out_auto', type: 'out.speech', params: {} },
         { id: 'gate', type: 'human.approve', params: { mode: 'ask_all' } },
-        { id: 'out_gate', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out_gate', type: 'out.speech', params: {} },
       ],
       edges: [
         { from: 'src.out', to: 'pipe.in' },
         { from: 'pipe.out', to: 'dec.in' },
-        { from: 'dec.auto', to: 'out_auto.in' },
+        { from: 'dec.auto', to: 'out_auto.in_stream' },
         { from: 'dec.humano', to: 'gate.in' },
-        { from: 'gate.out', to: 'out_gate.phrase' },
+        { from: 'gate.out', to: 'out_gate.in_txt' },
       ],
     });
 
     const askRes = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [CLI, askFlowPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdin.write(JSON.stringify({ type: 'audio_mute', muted: true }) + '\n'); // out.speech mudo emite caption sem TTS
       let out = '';
       let answered = false;
       const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('timeout ask_all')); }, 15000);
@@ -474,19 +478,19 @@ test('human.approve.params.mode controla roteamento decision.llm -> human.approv
             type: 'decision.llm',
             params: { baseUrl: urlHumano, model: 'd1', mode: 'systemone', options: ['auto', 'humano'], defaultOption: 'humano' },
           },
-          { id: 'out_auto', type: 'sink.captions', params: { mode: 'callback' } },
+          { id: 'out_auto', type: 'out.speech', params: {} },
           { id: 'gate', type: 'human.approve', params: { mode: 'approve_all' } },
-          { id: 'out_gate', type: 'sink.captions', params: { mode: 'callback' } },
+          { id: 'out_gate', type: 'out.speech', params: {} },
         ],
         edges: [
           { from: 'src.out', to: 'pipe.in' },
           { from: 'pipe.out', to: 'dec.in' },
-          { from: 'dec.auto', to: 'out_auto.in' },
+          { from: 'dec.auto', to: 'out_auto.in_stream' },
           { from: 'dec.humano', to: 'gate.in' },
-          { from: 'gate.out', to: 'out_gate.phrase' },
+          { from: 'gate.out', to: 'out_gate.in_txt' },
         ],
       });
-      const appRes = await runCli([approveAllPath]);
+      const appRes = await runCli([approveAllPath], { stdinLines: [JSON.stringify({ type: 'audio_mute', muted: true })] });
       const appEvents = parseNdjson(appRes.stdout);
       assert.ok(!appEvents.some((e) => e.type === 'gate'), 'approve_all não deve abrir gate');
       assert.ok(appEvents.some((e) => e.type === 'caption' && e.nodeId === 'out_gate' && e.text === 'direto-1'));
@@ -549,12 +553,12 @@ test('workflow com agent.tools sem human.approve respeita agent.tools.params.app
           type: 'agent.tools',
           params: { baseUrl, model: 'test-model', approvalPolicy: 'always', maxSteps: 3 },
         },
-        { id: 'out', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out', type: 'out.speech', params: {} },
       ],
       edges: [
         { from: 'src.out', to: 'agente.in' },
         { from: 'exec_local.tool', to: 'agente.tools' },
-        { from: 'agente.out', to: 'out.in' },
+        { from: 'agente.out', to: 'out.in_stream' },
       ],
     });
     const res = await new Promise((resolve, reject) => {
@@ -604,11 +608,11 @@ test('stdin audio_mute alterna estado em tempo real, emite evento audio_mute e s
       { id: 'chat', type: 'input.chat', params: { initialMessage: '' } },
       {
         id: 'cap',
-        type: 'sink.captions',
-        params: { outputMode: 'speak', ttsUrl, player: fakePlayer },
+        type: 'out.speech',
+        params: { ttsUrl, player: fakePlayer },
       },
     ],
-    edges: [{ from: 'chat.out', to: 'cap.phrase' }],
+    edges: [{ from: 'chat.out', to: 'cap.in_txt' }],
   });
 
   const seen = [];

@@ -44,7 +44,7 @@ function buildRegistry() {
     .register(sinkCollect);
 }
 
-function hasCaptionSinkDownstream(flow, startId) {
+function hasDownstreamCaptionConsumer(flow, startId, reg) {
   const byId = new Map(flow.nodes.map((n) => [n.id, n]));
   const queue = [startId];
   const seen = new Set(queue);
@@ -53,7 +53,12 @@ function hasCaptionSinkDownstream(flow, startId) {
     for (const edge of flow.edges ?? []) {
       if (edge.from.split('.')[0] !== current) continue;
       const next = edge.to.split('.')[0];
-      if (byId.get(next)?.type === 'sink.captions') return true;
+      const nextNode = byId.get(next);
+      if (!nextNode) continue;
+      const nextDef = reg.get(nextNode.type);
+      if (nextDef?.bindingNames?.includes('__onCaption')) {
+        return true;
+      }
       if (!seen.has(next)) {
         seen.add(next);
         queue.push(next);
@@ -163,25 +168,8 @@ async function main() {
     flow.bindings[id] = { ...(flow.bindings[id] ?? {}), __collect: holder };
   }
 
-  // binding automático de legenda: sink.captions sem __onCaption emite eventos NDJSON
-  // {"type":"caption","nodeId","text","final","trace"?} — assim a TUI/web recebem a legenda ao vivo
-  // mesmo rodando headless (sem poluir o stdout servido para o host).
   for (const n of flow.nodes ?? []) {
-    if (n.type === 'sink.captions' && !(flow.bindings[n.id]?.__onCaption)) {
-      // stdout é 100% NDJSON: legenda em modo callback, nunca \r/ANSI cru.
-      n.params = { ...(n.params ?? {}), mode: 'callback' };
-      flow.bindings[n.id] = {
-        ...(flow.bindings[n.id] ?? {}),
-        __onCaption: (cap) => line({
-          type: 'caption',
-          nodeId: n.id,
-          text: cap.text,
-          final: cap.final,
-          ...(cap.trace ? { trace: cap.trace } : {}),
-        }),
-      };
-    }
-    if (n.type === 'sink.captions' || n.type === 'sink.playback') {
+    if (n.type === 'out.speech' || n.type === 'sink.playback') {
       const cur = flow.bindings[n.id] ?? {};
       flow.bindings[n.id] = {
         ...cur,
@@ -198,17 +186,20 @@ async function main() {
     }
   }
 
-  // ASR sem sink.captions downstream ainda precisa aparecer na conversa web.
-  // Se já houver sink no caminho, ele continua sendo a única fonte (sem duplicar STT).
+  // Qualquer nó terminal com suporte a __onCaption (sem consumidor downstream) emite na conversa web.
   for (const n of flow.nodes ?? []) {
-    if (n.type === 'asr.realtime' || n.type === 'asr.realtime.translate'
-      && !hasCaptionSinkDownstream(flow, n.id)
-      && !(flow.bindings[n.id]?.__onCaption)) {
+    const def = registry.get(n.type);
+    if (!def?.bindingNames?.includes('__onCaption')) continue;
+    if (!hasDownstreamCaptionConsumer(flow, n.id, registry) && !(flow.bindings[n.id]?.__onCaption)) {
+      const isStt = n.type.startsWith('asr');
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __onCaption: (cap) => line({
-          type: 'caption', nodeId: n.id, kind: 'stt',
-          text: cap.text, final: cap.final,
+          type: 'caption',
+          nodeId: n.id,
+          ...(isStt ? { kind: 'stt' } : {}),
+          text: cap.text,
+          final: cap.final,
           ...(cap.trace ? { trace: cap.trace } : {}),
         }),
       };
@@ -217,10 +208,10 @@ async function main() {
 
   // reset de histórico em runtime para nós llm.omlx e agent.tools (ADR-006 Fase 4 / ADR-008 Fase 5)
   const resetters = new Map(); // nodeId -> () => void
-  // chatbox interativo (input.chat e capture.ffmpeg): envia prompts digitados para os nós
+  // chatbox interativo (input.chat e capture): envia prompts digitados para os nós
   const chatSenders = new Map(); // nodeId -> (text: string) => Promise<void>
   for (const n of flow.nodes ?? []) {
-    if (n.type === 'llm.omlx' || n.type === 'agent.tools') {
+    if (n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools') {
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __registerReset: (fn) => { resetters.set(n.id, fn); },
@@ -239,7 +230,7 @@ async function main() {
         __onAudit: (ev) => audit(ev),
       };
     }
-    if ((n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'decision.llm') && !(flow.bindings[n.id]?.__onThought)) {
+    if ((n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools' || n.type === 'decision.llm') && !(flow.bindings[n.id]?.__onThought)) {
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __onThought: (ev) => {
@@ -255,7 +246,7 @@ async function main() {
         },
       };
     }
-    if ((n.type === 'input.chat' || n.type === 'capture.ffmpeg') && !(flow.bindings[n.id]?.__registerChatInput)) {
+    if ((n.type === 'input.chat' || n.type === 'capture') && !(flow.bindings[n.id]?.__registerChatInput)) {
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __registerChatInput: (fn) => { chatSenders.set(n.id, fn); },

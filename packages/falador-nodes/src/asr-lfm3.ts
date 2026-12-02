@@ -1,7 +1,7 @@
 // falador-nodes — asr.realtime.translate: transcrição+TRADUÇÃO NATIVA por utterance (LFM3-Audio task='chat').
 // Diferença do asr.realtime (Voxtral): Voxtral não traduz (medido, AGENTS.md §4);
 // LFM3-Audio traduz via messages com áudio tipado — mas NÃO é streaming.
-// ENTRADA:  in (pcm16k): Uint8Array s16le mono 16 kHz (capture.ffmpeg) — o nó embrulha em WAV
+// ENTRADA:  in (pcm16k): Uint8Array s16le mono 16 kHz (capture) — o nó embrulha em WAV
 //           antes do POST; envelope {format:'wav',data} também é tolerado em runtime (defensivo).
 // SAÍDA:    out (tokens_parcial): {text, final:true} por janela de flush.
 // Endpoint: POST /asr-translate no sts-sidecar (:8091) — ver services/sts-sidecar.py.
@@ -16,7 +16,7 @@ export const asrLfm3: NodeTypeDef = {
   type: 'asr.realtime.translate',
   paramNames: ['url', 'model', 'sourceLanguage', 'targetLanguage', 'instruction', 'sampleRateHz', 'flushSec', 'timeoutMs', 'maxTranslateChars', 'outputRequired'],
   bindingNames: ['__onCaption'],
-  inputs: [{ name: 'in', type: 'pcm16k' }],
+  inputs: [{ name: 'in_wav', type: 'pcm16k' }],
   outputs: [{ name: 'out', type: 'tokens_parcial', required: false }],
   outputsFor: (p) => [{ name: 'out', type: 'tokens_parcial', required: p.outputRequired === true }],
   validateParams: (p) => {
@@ -138,7 +138,7 @@ export const asrLfm3: NodeTypeDef = {
     }
 
     function extractPcm(payload: unknown): Uint8Array | null {
-      if (payload instanceof Uint8Array) return payload; // s16le cru (capture.ffmpeg)
+      if (payload instanceof Uint8Array) return payload; // s16le cru (capture)
       if (payload !== null && typeof payload === 'object') {
         const pl = payload as { format?: string; data?: Uint8Array };
         if (pl.format === 'wav' && pl.data instanceof Uint8Array) {

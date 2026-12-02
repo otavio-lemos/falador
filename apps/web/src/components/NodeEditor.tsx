@@ -8,7 +8,7 @@ import {
 } from '@carbon/react';
 import { Close, Renew } from '@carbon/icons-react';
 import { isAsrLfm3Model, PARAM_HELP, type ParamDoc } from '../data';
-import { isTextModel, isAsrModel, isVoiceOutputModel, isDecisionModel } from '../live-utils';
+import { isTextModel, isAsrModel, isVoiceOutputModel, isDecisionModel, isTranslationModel, voiceOptionsForModel } from '../live-utils';
 import type { FaladorNodeData } from '../flow-utils';
 import type { NodeMetrics, RunnerEvent } from '../api';
 
@@ -19,31 +19,41 @@ interface Props {
   onClose: () => void;
   metrics?: NodeMetrics;
   events: RunnerEvent[];
-  models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
+  models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[]; translation?: string[] };
   apps: string[];
+  mics: { id: number; name: string }[];
   onRefreshApps: () => void;
 }
 
 /** Lista de modelos filtrada pela capacidade do nó (usando model_type de /v1/models do omlx). */
-function modelsForNode(nodeType: string, models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] }): string[] {
+function modelsForNode(nodeType: string, models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[]; translation?: string[] }, params?: Record<string, unknown>): string[] {
   const typeById = new Map<string, string>((models.details ?? []).map((d) => [d.id, d.model_type]));
   const mType = (id: string) => typeById.get(id);
   const all = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
-  if (nodeType === 'asr.realtime') return all.filter((m) => isAsrModel(m, mType(m)) && !/lfm.*audio/i.test(m));
+  if (nodeType === 'asr.transcript') {
+    if (String(params?.mode ?? 'stream') === 'full') return all.filter((m) => isAsrModel(m, mType(m)));
+    // Stream: SÓ os modelos que o mlx-audio 0.6.6 tem com StreamingSession (create_streaming_session).
+    // Qualquer outro WS /v1/realtime responde "does not support streaming" — ver L26 do AGENTS.
+    const streamers = all.filter((m) => /nemotron.*asr|voxtral.*realtime/i.test(m));
+    return streamers.length > 0 ? streamers : ['nemotron-3.5-asr-streaming-0.6b', 'Voxtral-Mini-4B-Realtime-2602-4bit'];
+  }
   if (nodeType === 'asr.realtime.translate') return all.filter((m) => isAsrLfm3Model(m));
-  if (nodeType === 'tts.sts' || nodeType === 'sink.captions') {
+  if (nodeType === 'tts.sts' || nodeType === 'out.speech') {
     const voiceModels = all.filter((m) => isVoiceOutputModel(m, mType(m)));
     return voiceModels.length > 0 ? voiceModels : ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit'];
   }
   if (nodeType === 'decision.llm') return [...models.omlx.filter((m) => isDecisionModel(m, mType(m))), ...models.omlx.filter((m) => isTextModel(m, mType(m)))];
   if (nodeType === 'turn.detector') return models.omlx.filter((m) => isDecisionModel(m, mType(m)));
-  if (nodeType === 'llm.omlx' || nodeType === 'translate.llm.omlx' || nodeType === 'translate.llm.splash' || nodeType === 'agent.tools' || nodeType === 'goal.validator') {
+  if (nodeType === 'translate.llm') {
+    return all.filter((m) => isTranslationModel(m, models.translation));
+  }
+  if (nodeType === 'llm.omlx' || nodeType === 'agent.tools' || nodeType === 'goal.validator') {
     return models.omlx.filter((m) => isTextModel(m, mType(m)));
   }
   return all;
 }
 
-export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, models, apps, onRefreshApps }: Props) {
+export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, models, apps, mics, onRefreshApps }: Props) {
   const docs = PARAM_HELP[data.type] ?? {};
   const p = data.params;
   // TODOS os params do catálogo, não só os do JSON salvo — senão params com default
@@ -51,9 +61,17 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
   // somem do editor e a URL aparece sem label.
   const allNames = Object.keys(docs);
   const paramNames = Array.from(new Set([...allNames, ...data.paramNames]));
+  // Mantém o mínimo possível de opções na tela (demais parâmetros seguem os defaults/config do nó).
+  const visibleNames = (() => {
+    if (data.type === 'capture' && String(p.backend ?? 'chat') === 'chat') return paramNames.filter((n) => n !== 'input');
+    if (data.type === 'asr.transcript') return ['mode', 'model', ...(String(p.mode ?? 'stream') === 'full' ? ['flushSec'] : [])].filter((n) => paramNames.includes(n));
+    if (data.type === 'translate.llm') return ['model', 'sourceLanguage', 'targetLanguage'].filter((n) => paramNames.includes(n));
+    if (data.type === 'out.speech') return ['model', 'voice', 'playbackRate'].filter((n) => paramNames.includes(n));
+    return paramNames;
+  })();
   const set = (name: string, value: unknown) => onChange({ ...p, [name]: value });
   const nodeEvents = events.filter((e) => (e as { nodeId?: string }).nodeId === nodeId).slice(-12);
-  const nodeModels = modelsForNode(data.type, models);
+  const nodeModels = modelsForNode(data.type, models, p);
 
   return (
     <div className="node-editor" role="dialog" aria-label={`Propriedades de ${data.type}`}>
@@ -75,7 +93,7 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
               {paramNames.length === 0 && (
                 <p className="node-editor-empty">Este nó não tem parâmetros ajustáveis.</p>
               )}
-              {paramNames.map((name) => (
+              {visibleNames.map((name) => (
                 <ParamField
                   key={name}
                   nodeType={data.type}
@@ -85,6 +103,9 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
                   onChange={(v) => set(name, v)}
                   nodeModels={docs[name]?.control === 'model' ? nodeModels : []}
                   apps={name === 'input' && data.type.startsWith('capture.') ? apps : []}
+                  mics={name === 'input' ? mics : []}
+                  backendParam={String(p.backend ?? 'chat')}
+                  modelParam={String(p.model ?? '')}
                   onRefreshApps={onRefreshApps}
                 />
               ))}
@@ -123,7 +144,7 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
 }
 
 function ParamField({
-  nodeType, name, doc, value, onChange, nodeModels, apps, onRefreshApps,
+  nodeType, name, doc, value, onChange, nodeModels, apps, mics, backendParam, modelParam, onRefreshApps,
 }: {
   nodeType: string;
   name: string;
@@ -132,6 +153,9 @@ function ParamField({
   onChange: (v: unknown) => void;
   nodeModels: string[];
   apps: string[];
+  mics: { id: number; name: string }[];
+  backendParam: string;
+  modelParam: string;
   onRefreshApps: () => void;
 }) {
   const helper = doc ? `${doc.help}${doc.def ? ` · default: ${doc.def}` : ''}` : undefined;
@@ -142,9 +166,6 @@ function ParamField({
   if (control === 'model') {
     const cur = value === undefined || value === null ? '' : String(value);
     const items = nodeModels.map((m) => ({ id: m, label: shortLabel(m) }));
-    if (nodeType === 'sink.captions') {
-      items.unshift({ id: '-', label: '— (só escrever)' });
-    }
     // garante que o valor atual aparece mesmo se não estiver na lista
     if (cur && !items.some((i) => i.id === cur)) {
       items.unshift({ id: cur, label: shortLabel(cur) });
@@ -174,47 +195,58 @@ function ParamField({
     );
   }
 
-  // Campo de app (capture.*): ComboBox com apps ao vivo + botão reload
-  if (apps.length > 0 || (name === 'input' && control !== 'dropdown')) {
-    if (apps.length > 0 || control === 'text') {
-      const cur = value === undefined || value === null ? '' : String(value);
-      const items = apps.map((a) => ({ id: a, label: a }));
-      if (cur && !items.some((i) => i.id === cur)) items.unshift({ id: cur, label: cur });
-      return (
-        <div className="pe-field pe-field--app">
-          <ComboBox
-            id={`pe-${name}`} titleText={name} size="sm"
-            helperText={helper}
-            placeholder="App da call (ex.: Google Chrome, zoom.us…)"
-            items={items}
-            itemToString={(it) => (it ? it.label : '')}
-            selectedItem={items.find((i) => i.id === cur) ?? null}
-            onChange={({ selectedItem }) => { if (selectedItem) onChange(selectedItem.id); }}
-            onInputChange={(txt) => { if (txt) onChange(txt); }}
-          />
-          <Button
-            kind="ghost" size="sm" hasIconOnly renderIcon={Renew}
-            iconDescription="Recarregar apps com áudio ativo"
-            tooltipPosition="bottom"
-            onClick={onRefreshApps}
-          />
-          {apps.length === 0 && (
-            <p className="pe-warn">Nenhum app emitindo áudio agora. Abra a call e clique ↺.</p>
-          )}
-        </div>
-      );
-    }
+  // Origem da captura (capture.input): a lista depende do backend.
+  // Apps → "Todas" + aplicativos que tocam som · Mic → "Padrão do sistema" + entradas.
+  if (control === 'source' && nodeType === 'capture') {
+    if (backendParam === 'chat') return null; // nada a escolher no chat
+    const isMic = backendParam === 'sounddevice';
+    const cur = value === undefined || value === null ? '' : String(value);
+    const items = isMic
+      ? [{ id: '', label: 'Padrão do sistema' }, ...mics.map((m) => ({ id: m.name, label: m.name }))]
+      : [{ id: '', label: 'Todas' }, ...apps.map((a) => ({ id: a, label: a }))];
+    if (cur && !items.some((i) => i.id === cur)) items.push({ id: cur, label: cur });
+    return (
+      <div className="pe-field pe-field--app">
+        <Dropdown
+          id={`pe-${name}`} titleText={isMic ? 'Mic' : 'Apps'} size="sm"
+          label={isMic ? 'Mic' : 'Apps'}
+          helperText={helper}
+          items={items}
+          itemToString={(it) => (it ? it.label : '')}
+          selectedItem={items.find((i) => i.id === cur) ?? items[0]}
+          onChange={({ selectedItem }) => { if (selectedItem) onChange(selectedItem.id); }}
+        />
+        <Button
+          kind="ghost" size="sm" hasIconOnly renderIcon={Renew}
+          iconDescription={isMic ? 'Recarregar entradas de áudio' : 'Recarregar aplicativos'}
+          tooltipPosition="bottom"
+          onClick={onRefreshApps}
+        />
+        {items.length <= 1 && (
+          <p className="pe-warn">
+            {isMic ? 'Nenhuma entrada de áudio encontrada.' : 'Nenhum app emitindo áudio agora. Abra o app e clique ↺.'}
+          </p>
+        )}
+      </div>
+    );
   }
 
   if (control === 'dropdown' && doc?.options) {
-    const cur = value === undefined ? doc.options[0].val : String(value);
+    const baseOpts =
+      name === 'voice' && (nodeType === 'out.speech' || nodeType === 'tts.sts')
+        ? voiceOptionsForModel(modelParam).map((o) => ({ val: o.id, label: o.label }))
+        : doc.options;
+    const cur = value === undefined ? baseOpts[0].val : String(value);
+    const opts = cur && !baseOpts.some((o) => o.val === cur)
+      ? [{ val: cur, label: cur }, ...baseOpts]
+      : baseOpts;
     return (
       <div className="pe-field">
         <Dropdown
           id={`pe-${name}`} size="sm" titleText={name} label={name}
-          helperText={helper} items={doc.options}
+          helperText={helper} items={opts}
           itemToString={(it) => (it ? it.label : '')}
-          selectedItem={doc.options.find((o) => o.val === cur) ?? doc.options[0]}
+          selectedItem={opts.find((o) => o.val === cur) ?? opts[0]}
           onChange={({ selectedItem }) => selectedItem && onChange(selectedItem.val)}
         />
       </div>

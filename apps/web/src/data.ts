@@ -12,14 +12,14 @@ export interface Category {
 }
 
 export const CATEGORIES: Category[] = [
-  { id: 'input', label: 'Input', emoji: '🎙️', accent: '#22d3ee', nodes: ['capture.ffmpeg'] },
-  { id: 'transcricao', label: 'Transcription', emoji: '💡', accent: '#14b8a6', nodes: ['asr.realtime'] },
+  { id: 'input', label: 'Input', emoji: '🎙️', accent: '#22d3ee', nodes: ['capture'] },
+  { id: 'transcricao', label: 'Transcription', emoji: '💡', accent: '#14b8a6', nodes: ['asr.transcript'] },
   // Omni/mlx-vlm tem executor e porta próprios (:8092) — cor distinta do mlx-audio (:8090/:8091).
   { id: 'omni', label: 'Speech Translation', emoji: '🌐', accent: '#3b82f6', nodes: ['asr.realtime.translate'] },
-  { id: 'pensar', label: 'Reasoning', emoji: '🧠', accent: '#8b5cf6', nodes: ['llm.omlx', 'translate.llm.omlx', 'llm.splash', 'translate.llm.splash'] },
+  { id: 'pensar', label: 'Reasoning', emoji: '🧠', accent: '#8b5cf6', nodes: ['llm.omlx', 'translate.llm', 'llm.splash'] },
   { id: 'decidir', label: 'Routing', emoji: '🔀', accent: '#f59e0b', nodes: ['turn.detector', 'decision.llm', 'human.approve', 'goal.validator'] },
   { id: 'acoes', label: 'Actions / Connectors', emoji: '⚡', accent: '#f97316', nodes: ['exec.command', 'rag.search', 'tool.mcp', 'tool.workflow', 'tool.web_search', 'tool.crawler', 'agent.tools'] },
-  { id: 'output', label: 'Output', emoji: '🗣️', accent: '#ec4899', nodes: ['sink.captions'] },
+  { id: 'output', label: 'Speech', emoji: '🗣️', accent: '#ec4899', nodes: ['out.speech'] },
   { id: 'teste', label: 'Testing', emoji: '🔧', accent: '#9ca3af', nodes: ['source.tone', 'pipe.delay', 'pipe.parcs', 'sink.collect'], collapsible: true },
 ];
 
@@ -30,14 +30,13 @@ export interface NodeMeta {
 }
 
 export const NODE_META: Record<string, NodeMeta> = {
-  'capture.ffmpeg': { title: 'Input', subtitle: 'Aplicações · Microfone · Chat', desc: 'Única entrada: Aplicações, Microfone ou Chat' },
+  'capture': { title: 'Input', subtitle: 'Aplicações · Microfone · Chat', desc: 'Única entrada: Aplicações, Microfone ou Chat' },
   'input.chat':    { title: 'Chat Input', subtitle: 'Entrada escrita interativa', desc: 'Campo de prompt para escrever e ligar em nós de texto' },
-  'asr.realtime':  { title: 'Speech to Text (STT)', subtitle: 'Voxtral streaming', desc: 'Converte fala em texto enquanto o outro fala' },
+  'asr.transcript':  { title: 'Speech to Text (STT)', subtitle: 'Automatic Speech Recognition', desc: 'Converte fala em texto enquanto o outro fala' },
   'asr.realtime.translate':      { title: 'Speech Translation (S2ST)', subtitle: 'LFM3-Audio', desc: 'Ouve e já traduz sem etapa extra de texto' },
   'llm.omlx':      { title: 'LLM', subtitle: 'Sugestão · Tradução · Resposta', desc: 'Recebe texto e gera resposta, tradução ou sugestão' },
-  'translate.llm.omlx': { title: 'Translate (OMLX)', subtitle: 'Modelo + idioma (opcional)', desc: 'Traduz texto para o idioma escolhido via OMLX; selecione — para desabilitar' },
+  'translate.llm': { title: 'Translate', subtitle: 'LLM Translate', desc: 'Traduz texto em stream ou completo; selecione — para passthrough' },
   'llm.splash':    { title: 'LLM (Splash)', subtitle: 'Modelo GGUF via Splash', desc: 'LLM genérico via engine externo Splash (GGUF)' },
-  'translate.llm.splash': { title: 'Translate (Splash)', subtitle: 'Modelo GGUF + idioma', desc: 'Tradução via engine externo Splash (GGUF, ex: NLLB, Seamless)' },
   'agent.tools':   { title: 'Tool-calling Agent', subtitle: 'Loop multi-step · OpenAI tools', desc: 'Chama ferramentas conectadas em múltiplos passos até diagnosticar' },
   'turn.detector': { title: 'Turn Detection', subtitle: 'd1-2B semântico', desc: 'Distingue pausa de fim real de pergunta ou solicitação' },
   'decision.llm':  { title: 'Decision / Router', subtitle: 'Escolhe o próximo passo', desc: 'Roteia o fluxo sem precisar de você' },
@@ -50,7 +49,7 @@ export const NODE_META: Record<string, NodeMeta> = {
   'tool.web_search': { title: 'Web Search', subtitle: 'DuckDuckGo · anti-SSRF', desc: 'Pesquisa externa e leitura de documentação pública com proteção anti-SSRF' },
   'tool.crawler':  { title: 'Crawler', subtitle: 'HTML · BFS · anti-SSRF', desc: 'Raspa páginas ou faz crawl em sites com limite e proteção anti-SSRF' },
   'tts.sts':       { title: 'Text to Speech', subtitle: 'EN / PT', desc: 'Converte texto em fala sintetizada' },
-  'sink.captions': { title: 'Output', subtitle: 'Escrever · Falar', desc: 'Única saída: texto na tela (Escrever) ou texto + voz (Falar)' },
+  'out.speech':   { title: 'Speech', subtitle: 'Text to Speech', desc: 'Converte o texto recebido em voz sintetizada em tempo real' },
   'sink.playback': { title: 'Audio Playback', subtitle: 'Áudio sintetizado', desc: 'Toca o áudio no seu dispositivo' },
   'source.tone':   { title: 'Test Source', subtitle: 'Gera texto sintético', desc: 'Fonte de dados para testar o fluxo' },
   'pipe.delay':    { title: 'Delay', subtitle: 'Atrasa mensagens', desc: 'Introduz um delay configurável' },
@@ -68,14 +67,13 @@ export function accentOf(type: string): string {
 }
 
 export const SHORT_NAMES: Record<string, string> = {
-  'capture.ffmpeg': 'Input',
+  'capture': 'Input',
   'input.chat': 'Chat',
-  'asr.realtime': 'Transcription',
+  'asr.transcript': 'Transcription',
   'asr.realtime.translate': 'Speech Translation',
   'llm.omlx': 'LLM',
-  'translate.llm.omlx': 'Translate',
+  'translate.llm': 'Translate',
   'llm.splash': 'LLM (Splash)',
-  'translate.llm.splash': 'Translate (Splash)',
   'agent.tools': 'Agent',
   'turn.detector': 'Turn Detector',
   'decision.llm': 'Decision',
@@ -88,7 +86,7 @@ export const SHORT_NAMES: Record<string, string> = {
   'tool.web_search': 'Web',
   'tool.crawler': 'Crawler',
   'tts.sts': 'TTS',
-  'sink.captions': 'Output',
+  'out.speech': 'Speech',
   'sink.playback': 'Playback',
   'source.tone': 'Test Source',
   'pipe.delay': 'Delay',
@@ -98,33 +96,29 @@ export const SHORT_NAMES: Record<string, string> = {
 
 export function shortNodeName(type: string, id: string, params?: Record<string, unknown>): string {
   if (type === 'llm.omlx' && params && params.targetLanguage !== undefined) return 'Translate';
-  if (type === 'translate.llm.omlx') return 'Translate';
-  if (type === 'translate.llm.splash') return 'Translate (Splash)';
+  if (type === 'translate.llm') return 'Translate';
   return SHORT_NAMES[type] ?? NODE_META[type]?.title?.split(' ')[0] ?? id;
 }
 
 export function serviceOfNode(type: string, params?: Record<string, unknown>): 'web' | 'asr' | 'omlx' | 'tts' | 'omni' | 'splash' {
-  if (type === 'asr.realtime') return 'asr';
+  if (type === 'asr.transcript') return 'asr';
   if (
     type === 'llm.omlx' ||
-    type === 'translate.llm.omlx' ||
+    type === 'translate.llm' ||
     type === 'agent.tools' ||
     type === 'turn.detector' ||
     type === 'decision.llm' ||
     type === 'goal.validator'
   ) {
-    return 'omlx';
+    return String(params?.model ?? '').toLowerCase().endsWith('.gguf') ? 'splash' : 'omlx';
   }
-  if (type === 'llm.splash' || type === 'translate.llm.splash') {
+  if (type === 'llm.splash') {
     return 'splash';
   }
   if (type === 'tts.sts' || type === 'asr.realtime.translate') {
     return String(params?.url ?? '').includes(':8092') || isOmniModel(String(params?.model ?? '')) ? 'omni' : 'tts';
   }
-  if (type === 'sink.captions') {
-    if (params?.outputMode !== 'speak' || params?.model === '-' || params?.model === '—') {
-      return 'web';
-    }
+  if (type === 'out.speech') {
     return String(params?.ttsUrl ?? '').includes(':8092') || isOmniModel(String(params?.model ?? '')) ? 'omni' : 'tts';
   }
   return 'web';
@@ -139,12 +133,9 @@ export function isOmniModel(id: string): boolean {
 }
 
 /** Runtime + porta REAL do serviço usado pelo nó, para exibir no Runner bar e nos logs.
- *  `params` é necessário: asr.realtime.translate/tts.sts/sink.captions podem apontar para :8092 (mlx-vlm/Omni)
+ *  `params` é necessário: asr.realtime.translate/tts.sts/out.speech podem apontar para :8092 (mlx-vlm/Omni)
  *  em vez de :8091 (mlx-audio) — sem isso o Omni aparecia como mlx-audio. */
 export function runtimePortOfNode(type: string, params?: Record<string, unknown>): string {
-  if (type === 'sink.captions' && (params?.outputMode !== 'speak' || params?.model === '-' || params?.model === '—')) {
-    return 'NODE.JS:8787';
-  }
   const svc = serviceOfNode(type, params);
   if (svc === 'omni') return 'MLX-VLM:8092';
   if (svc === 'tts') return 'MLX-AUDIO:8091';
@@ -174,7 +165,7 @@ export interface ParamDoc {
   help: string;
   def?: string;
   // tipo de controle sugerido (além da heurística por nome/valor)
-  control?: 'dropdown' | 'slider' | 'toggle' | 'textarea' | 'json' | 'model' | 'text';
+  control?: 'dropdown' | 'slider' | 'toggle' | 'textarea' | 'json' | 'model' | 'text' | 'source';
   options?: { val: string; label: string }[];
   min?: number;
   max?: number;
@@ -183,43 +174,89 @@ export interface ParamDoc {
 }
 
 const BACKENDS = [
-  { val: 'sck', label: 'Aplicações — ScreenCaptureKit (automático)' },
-  { val: 'sounddevice', label: 'Microfone — PortAudio (entrada do sistema)' },
-  { val: 'chat', label: 'Chat — entrada de texto interativa' },
-  // 'ffmpeg' (avfoundation) removido da UI: medido 2026-11-19, ffmpeg 9.0.2 captura só ~25% das samples nesta máquina
+  { val: 'sck', label: 'Apps — áudio dos aplicativos (ScreenCaptureKit)' },
+  { val: 'sounddevice', label: 'Mic — microfone / entrada de áudio' },
+  { val: 'chat', label: 'Chat — entrada de texto' },
 ];
 export const LANGS = [
-  { val: 'English', label: 'English (inglês) ★' },
   { val: 'Portuguese', label: 'Portuguese (português) ★' },
+  { val: 'English', label: 'English (inglês) ★' },
   { val: 'Spanish', label: 'Spanish (espanhol)' },
   { val: 'French', label: 'French (francês)' },
   { val: 'German', label: 'German (alemão)' },
+  { val: 'Italian', label: 'Italian (italiano)' },
+  { val: 'Dutch', label: 'Dutch (holandês)' },
+  { val: 'Polish', label: 'Polish (polonês)' },
+  { val: 'Russian', label: 'Russian (russo)' },
+  { val: 'Chinese', label: 'Chinese (chinês)' },
+  { val: 'Japanese', label: 'Japanese (japonês)' },
+  { val: 'Korean', label: 'Korean (coreano)' },
+  { val: 'Arabic', label: 'Arabic (árabe)' },
+  { val: 'Turkish', label: 'Turkish (turco)' },
+  { val: 'Hindi', label: 'Hindi' },
+  { val: 'Ukrainian', label: 'Ukrainian (ucraniano)' },
+  { val: 'Czech', label: 'Czech (tcheco)' },
+  { val: 'Swedish', label: 'Swedish (sueco)' },
+  { val: 'Norwegian', label: 'Norwegian (norueguês)' },
+  { val: 'Danish', label: 'Danish (dinamarquês)' },
+  { val: 'Finnish', label: 'Finnish (finlandês)' },
+  { val: 'Greek', label: 'Greek (grego)' },
+  { val: 'Hebrew', label: 'Hebrew (hebraico)' },
+  { val: 'Thai', label: 'Thai (tailandês)' },
+  { val: 'Vietnamese', label: 'Vietnamese (vietnamita)' },
+  { val: 'Indonesian', label: 'Indonesian (indonésio)' },
+  { val: 'Malay', label: 'Malay (malaio)' },
+  { val: 'Romanian', label: 'Romanian (romeno)' },
+  { val: 'Hungarian', label: 'Hungarian (húngaro)' },
+  { val: 'Bulgarian', label: 'Bulgarian (búlgaro)' },
+  { val: 'Croatian', label: 'Croatian (croata)' },
+  { val: 'Slovak', label: 'Slovak (eslovaco)' },
+  { val: 'Slovenian', label: 'Slovenian (esloveno)' },
+  { val: 'Serbian', label: 'Serbian (sérvio)' },
+  { val: 'Catalan', label: 'Catalan (catalão)' },
+  { val: 'Galician', label: 'Galician (galego)' },
+  { val: 'Basque', label: 'Basque (basco)' },
+  { val: 'Irish', label: 'Irish (irlandês)' },
+  { val: 'Icelandic', label: 'Icelandic (islandês)' },
+  { val: 'Estonian', label: 'Estonian (estoniano)' },
+  { val: 'Latvian', label: 'Latvian (letão)' },
+  { val: 'Lithuanian', label: 'Lithuanian (lituano)' },
+  { val: 'Persian', label: 'Persian (persa)' },
+  { val: 'Urdu', label: 'Urdu' },
+  { val: 'Bengali', label: 'Bengali' },
+  { val: 'Tamil', label: 'Tamil' },
+  { val: 'Telugu', label: 'Telugu' },
+  { val: 'Marathi', label: 'Marathi' },
+  { val: 'Gujarati', label: 'Gujarati' },
+  { val: 'Kannada', label: 'Kannada' },
+  { val: 'Malayalam', label: 'Malayalam' },
+  { val: 'Punjabi', label: 'Punjabi' },
+  { val: 'Swahili', label: 'Swahili (suaíli)' },
+  { val: 'Tagalog', label: 'Tagalog' },
+  { val: 'Afrikaans', label: 'Afrikaans (africâner)' },
 ];
 
 export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
-  'capture.ffmpeg': {
-    backend: { help: 'modo de entrada: Aplicações (sck), Microfone (sounddevice) ou Chat (chat)', def: 'chat', control: 'dropdown', options: BACKENDS },
-    input: { help: 'sck: nome do app da call (Teams/zoom.us/Chrome); sounddevice: device (BlackHole/Microfone); ffmpeg: índice :N', def: ':0' },
-    placeholder: { help: 'texto exibido no campo de chat quando em modo Chat', def: 'Digite sua mensagem ou comando…', control: 'text' },
-    initialMessage: { help: 'mensagem inicial opcional enviada automaticamente no modo Chat', def: '', control: 'textarea' },
-    sampleRate: { help: 'sample rate de saída (Hz)', def: '16000', control: 'slider', min: 8000, max: 48000, step: 8000, unit: 'Hz' },
-    chunkMs: { help: 'tamanho de cada frame (ms)', def: '80', control: 'slider', min: 20, max: 500, step: 20, unit: 'ms' },
-    ffmpegPath: { help: 'binário ffmpeg (backend ffmpeg)', def: '/opt/homebrew/bin/ffmpeg' },
-    pythonPath: { help: 'python do .venv (backend sounddevice)', def: '.venv/bin/python' },
-    sidecarPath: { help: 'capture-sidecar.py (backend sounddevice)', def: 'services/capture-sidecar.py' },
-    sckPath: { help: 'binário capture-sck (backend sck)', def: 'services/capture-sck' },
-    excludePids: { help: 'PIDs extras a excluir do SCK (ex.: processo do próprio tradutor)', def: '' },
-    excludeNames: { help: 'nomes de processo excluídos do SCK (anti-eco: o player da própria fala não volta pra captura)', def: 'afplay,ffplay,omlx' },
-    muted: { help: 'inicia a captura muda (sem áudio entra no fluxo)', def: 'false', control: 'toggle' },
-    isDefault: { help: 'marca este Input como padrão (controlado pelo botão Microfone/Voz na topbar; fica logo abaixo do seletor de backend)', def: 'false', control: 'toggle' },
+  'capture': {
+    backend: { help: 'Apps: áudio dos aplicativos · Mic: microfone/entrada · Chat: texto', def: 'chat', control: 'dropdown', options: BACKENDS },
+    input: { help: 'Apps: qual aplicativo (Todas = todos, menos o áudio do próprio Falador) · Mic: qual entrada (Padrão do sistema)', def: '', control: 'source' },
+    isDefault: { help: 'marca este Input como padrão (botão Microfone/Voz na topbar)', def: 'false', control: 'toggle' },
   },
   'input.chat': {
     placeholder: { help: 'texto exibido no campo de prompt da interface', def: 'Digite sua mensagem ou comando…', control: 'text' },
     initialMessage: { help: 'mensagem inicial opcional enviada automaticamente ao iniciar o fluxo', def: '', control: 'textarea' },
   },
-  'asr.realtime': {
-    url: { help: 'WebSocket do server mlx-audio', def: 'ws://127.0.0.1:8090/v1/realtime' },
-    model: { help: 'modelo com streaming (Voxtral Realtime)', def: 'Voxtral-Mini-4B-Realtime-2602-4bit', control: 'model' },
+  'asr.transcript': {
+    mode: { help: 'Stream: ao vivo pelo WS (parciais; só Nemotron e Voxtral) · Full: frase inteira por janela (qualquer modelo)', def: 'stream', control: 'dropdown', options: [
+      { val: 'stream', label: 'Stream — ao vivo (WS)' },
+      { val: 'full', label: 'Full — frase inteira (POST)' },
+    ] },
+    model: { help: 'modelo de transcrição (a lista muda com o modo)', def: 'nemotron-3.5-asr-streaming-0.6b', control: 'model' },
+    flushSec: { help: 'modo Full: duração da janela antes de transcrever (s). Curta = menor latência, corta frases', def: '10', control: 'slider', min: 2, max: 60, step: 1, unit: 's' },
+    minSilenceMs: { help: 'modo Full: fecha a frase após silêncio de N ms (VAD por energia). 500 ms é o padrão de mercado', def: '500', control: 'slider', min: 200, max: 2000, step: 100, unit: 'ms' },
+    rmsGate: { help: 'modo Full: nível de energia (RMS 0..1) abaixo do qual conta silêncio', def: '0.00015', control: 'text' },
+    minSpeechMs: { help: 'modo Full: fala mínima (ms) na janela para enviar ao modelo. Janelas só de silêncio são descartadas (evita “Thank you”)', def: '300', control: 'slider', min: 0, max: 2000, step: 50, unit: 'ms' },
+    url: { help: 'WebSocket do server mlx-audio (modo Stream)', def: 'ws://127.0.0.1:8090/v1/realtime' },
     inputRate: { help: 'sample rate do PCM que entra (Hz)', def: '16000', control: 'slider', min: 8000, max: 48000, step: 8000, unit: 'Hz' },
     serverVad: { help: 'VAD do servidor detecta fim de fala', def: 'true', control: 'toggle' },
     commitEveryMs: { help: 'sem serverVad: força transcrição a cada N ms', def: '900', control: 'slider', min: 200, max: 3000, step: 100, unit: 'ms' },
@@ -241,14 +278,10 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     maxTranslateChars: { help: 'corta a tradução em N caracteres', def: '4000' },
     outputRequired: { help: 'exige conexão na porta de saída out (OFF = funciona sem nó Output)', def: 'false', control: 'toggle' },
   },
-  'translate.llm.omlx': {
-    baseUrl: { help: 'servidor OpenAI-compat (omlx)', def: 'http://127.0.0.1:8080' },
-    model: { help: 'modelo LLM tradutor (use "-" para passthrough)', def: 'LiquidAI--LFM3-1.7B-MLX-4bit', control: 'model' },
-    sourceLanguage: { help: 'idioma de origem (opcional — melhora qualidade da tradução)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
-    targetLanguage: { help: 'idioma de tradução (vazio = desabilitado, apenas repassa)', def: '', control: 'dropdown', options: [{ val: '', label: '— (desabilitado)' }, ...LANGS] },
-    temperature: { help: 'criatividade (0.1 = tradução fiel)', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
-    maxTokens: { help: 'máximo de tokens gerados', def: '256', control: 'slider', min: 16, max: 2048, step: 16 },
-    enableThinking: { help: 'false OBRIGATÓRIO no LFM3 (senão conteúdo vem vazio)', def: 'false', control: 'toggle' },
+  'translate.llm': {
+    model: { help: 'modelo tradutor (MLX safetensors ou GGUF)', def: 'Hy-MT2-1.8B-8bit', control: 'model' },
+    sourceLanguage: { help: 'idioma de entrada (vazio = auto-detect)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
+    targetLanguage: { help: 'idioma de saída', def: 'Portuguese', control: 'dropdown', options: LANGS },
   },
   'llm.omlx': {
     baseUrl: { help: 'servidor OpenAI-compat (omlx)', def: 'http://127.0.0.1:8080' },
@@ -279,16 +312,6 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     maxTokens: { help: 'máximo de tokens gerados', def: '512', control: 'slider', min: 16, max: 2048, step: 16 },
     topP: { help: 'nucleus sampling', def: '0.9', control: 'slider', min: 0, max: 1, step: 0.05 },
     system: { help: 'system prompt opcional', def: '', control: 'textarea' },
-    enableThinking: { help: 'ativar thinking se modelo suportar', def: 'false', control: 'toggle' },
-    timeoutMs: { help: 'timeout da requisição (ms)', def: '60000', control: 'slider', min: 5000, max: 300000, step: 5000 },
-  },
-  'translate.llm.splash': {
-    url: { help: 'servidor Splash (OpenAI-compat)', def: 'http://127.0.0.1:8000' },
-    model: { help: 'modelo GGUF tradutor no Splash (ex: NLLB, Seamless)', def: '', control: 'model' },
-    sourceLanguage: { help: 'idioma de origem (opcional)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
-    targetLanguage: { help: 'idioma de tradução (vazio = desabilitado)', def: '', control: 'dropdown', options: [{ val: '', label: '— (desabilitado)' }, ...LANGS] },
-    temperature: { help: 'criatividade', def: '0.1', control: 'slider', min: 0, max: 1, step: 0.1 },
-    maxTokens: { help: 'máximo de tokens gerados', def: '256', control: 'slider', min: 16, max: 2048, step: 16 },
     enableThinking: { help: 'ativar thinking se modelo suportar', def: 'false', control: 'toggle' },
     timeoutMs: { help: 'timeout da requisição (ms)', def: '60000', control: 'slider', min: 5000, max: 300000, step: 5000 },
   },
@@ -435,30 +458,11 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     speakOn: { help: 'quando falar: final = só no fim da frase; always = ao vivo (cada parcial)', def: 'final', control: 'dropdown', options: [{ val: 'final', label: 'final — só no fim' }, { val: 'always', label: 'always — ao vivo (parciais)' }] },
     maxTextChars: { help: 'corta o texto em N caracteres', def: '2000' },
   },
-  'sink.captions': {
-    model: { help: 'modelo de voz/áudio TTS no modo Falar (ex.: LFM3-Audio, LFM3-Omni, Voxtral; "-" = só escrever)', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
-    outputMode: {
-      help: 'modo de saída: write = apenas texto na tela; speak = texto na tela + voz sintetizada',
-      def: 'write',
-      control: 'dropdown',
-      options: [
-        { val: 'write', label: 'Escrever — apenas texto' },
-        { val: 'speak', label: 'Falar — texto + voz' },
-      ],
-    },
-    isDefault: { help: 'marca este Output como padrão (controlado pelo botão de voz na topbar)', def: 'false', control: 'toggle' },
-    language: { help: 'idioma da fala quando em modo Falar', def: 'Portuguese', control: 'dropdown', options: LANGS },
-    voice: { help: 'voz do modelo TTS no modo Falar', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
-    ttsUrl: { help: 'sidecar de voz (POST /tts). NÃO inclua /tts', def: 'http://127.0.0.1:8091' },
-    sampleRateHz: { help: 'sample rate do WAV TTS (Hz)', def: '24000', control: 'slider', min: 16000, max: 48000, step: 8000, unit: 'Hz' },
-    timeoutMs: { help: 'timeout da síntese TTS (ms)', def: '60000' },
-    maxTextChars: { help: 'corta o texto falado em N caracteres', def: '1400' },
-    player: { help: 'player que toca o PCM em streaming no modo Falar (precisa ler stdin: ffplay)', def: '/opt/homebrew/bin/ffplay' },
-    playbackRate: { help: 'velocidade da fala (1.0 = normal; >1 mais rápido, reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
-    maxQueue: { help: 'falas pendentes (ao vivo: descarta backlog antigo, mantém a mais recente)', def: '2', control: 'slider', min: 1, max: 8, step: 1 },
-    mode: { help: 'stdout = terminal; callback = eventos pra UI (use callback na web)', def: 'stdout', control: 'dropdown', options: [{ val: 'stdout', label: 'stdout — terminal' }, { val: 'callback', label: 'callback — UI' }] },
-    showParcials: { help: 'mostra parciais ao vivo', def: 'true', control: 'toggle' },
-    outputFile: { help: 'arquivo opcional para salvar somente as frases finais', def: '', control: 'text' },
+  'out.speech': {
+    model: { help: 'modelo de voz TTS (ex.: LFM3-Audio, LFM3-Omni, Kokoro)', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
+    voice: { help: 'voz do modelo TTS', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
+    targetLanguage: { help: 'idioma da fala (vazio = auto-detect do translate/texto)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
+    playbackRate: { help: 'velocidade da fala (1.0 = normal; >1 reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
   },
   'sink.playback': {
     player: { help: 'binário que toca o WAV', def: '/usr/bin/afplay' },

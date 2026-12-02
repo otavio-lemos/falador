@@ -12,7 +12,7 @@ import {
   type FlowSpec,
 } from '../../falador-graph/src/index.ts';
 import { registerFaladorNodes, humanApprove } from '../src/index.ts';
-import { resolveLocalAsrModelPath } from '../src/asr-realtime.ts';
+import { resolveLocalAsrModelPath } from '../src/asr-transcript.ts';
 import { validateFlow } from '../../falador-graph/src/index.ts';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,12 +32,12 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
     const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../apps/tui/flows/entrevista.json', import.meta.url)), 'utf-8')) as FlowSpec;
     const bindings: Record<string, Record<string, unknown>> = {};
     for (const n of raw.nodes) {
-      if (n.type === 'sink.captions') bindings[n.id] = { __onCaption: () => {} };
+      if (n.type === 'out.speech') bindings[n.id] = { __onCaption: () => {} };
       if (n.type === 'human.approve') bindings[n.id] = { __gate: { request: async () => null } };
     }
     const v = validateFlow({ ...raw, bindings }, reg());
     assert.equal(v.nodes.size, raw.nodes.length);
-    assert.ok(raw.edges.some((e) => e.from === 'asr.out' && e.to === 'turno.in'));
+    assert.ok(raw.edges.some((e) => e.from === 'asr.out_stream' && e.to === 'turno.in'));
     assert.ok(raw.edges.some((e) => e.from === 'turno.out' && e.to === 'assistente.parcs'));
     assert.ok(!raw.edges.some((e) => e.from === 'asr.final' && e.to === 'assistente.in'));
     const asst = raw.nodes.find((n) => n.id === 'assistente')!;
@@ -45,7 +45,7 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
     assert.ok(!/em INGLÊS/.test(String(asst.params?.system)));
   });
 
-  test('translate.llm.omlx desabilitado ("", "-" ou model="-") faz passthrough de parciais e finais sem HTTP', async () => {
+  test('translate.llm sem idioma alvo ("", "-") ou model="-" NÃO chama HTTP (passthrough foi removido)', async () => {
     for (const params of [
       { baseUrl: 'http://127.0.0.1:1', targetLanguage: '' },
       { baseUrl: 'http://127.0.0.1:1', targetLanguage: '-' },
@@ -58,13 +58,13 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
         nodes: [
           { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'hello world' } },
           { id: 'pp', type: 'pipe.parcs', params: {} },
-          { id: 'tr', type: 'translate.llm.omlx', params },
+          { id: 'tr', type: 'translate.llm', params },
           { id: 'snk', type: 'sink.collect' },
         ],
         edges: [
           { from: 'src.out', to: 'pp.in', capacity: 8, overflow: 'block' },
-          { from: 'pp.out', to: 'tr.parcs', capacity: 8, overflow: 'block' },
-          { from: 'tr.out', to: 'snk.parcs', capacity: 8, overflow: 'block' },
+          { from: 'pp.out', to: 'tr.in_stream', capacity: 8, overflow: 'block' },
+          { from: 'tr.out_stream', to: 'snk.parcs', capacity: 8, overflow: 'block' },
         ],
         bindings: { snk: { __collect: collected } },
       };
@@ -72,12 +72,8 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
       const rg = await runGraph(flow, reg());
       await rg.done;
       const snap = rg.snapshot();
-      assert.equal(snap.nodes.tr.errors, 0, 'passthrough não pode chamar HTTP nem errar');
-      const payloads = collected.received.map((r) => r.payload as { text: string; final: boolean });
-      assert.ok(payloads.length >= 2, `esperado parciais + final, veio ${payloads.length}`);
-      assert.ok(payloads.some((p) => p.final === false), 'parciais devem passar direto quando desabilitado');
-      const finalMsg = payloads.find((p) => p.final === true);
-      assert.equal(finalMsg?.text, 'hello world-1');
+      assert.equal(snap.nodes.tr.errors, 0, 'desabilitado não pode chamar HTTP nem errar');
+      assert.equal(collected.received.length, 0, 'sem passthrough: nada é emitido sem tradução');
     }
   });
 
@@ -112,12 +108,13 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
         stopWhenSourcesDone: true,
         nodes: [
           { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'hello world' } },
-          { id: 'tr', type: 'translate.llm.omlx', params: { baseUrl: srv.url, model: 'Qwen/Qwen3-8B', sourceLanguage: 'English', targetLanguage: 'Portuguese', temperature: 0.1, maxTokens: 256, enableThinking: false } },
+          { id: 'tr', type: 'translate.llm', params: { baseUrl: srv.url, model: 'Qwen/Qwen3-8B', sourceLanguage: 'English', targetLanguage: 'Portuguese', temperature: 0.1, maxTokens: 256, enableThinking: false } },
           { id: 'snk', type: 'sink.collect' },
         ],
         edges: [
-          { from: 'src.out', to: 'tr.in', capacity: 8, overflow: 'block' },
-          { from: 'tr.out', to: 'snk.parcs', capacity: 8, overflow: 'block' },
+          { from: 'src.out', to: 'tr.in_txt', capacity: 8, overflow: 'block' },
+          { from: 'tr.out_stream', to: 'snk.parcs', capacity: 8, overflow: 'block' },
+          { from: 'tr.out_txt', to: 'snk.phrase', capacity: 8, overflow: 'block' },
         ],
         bindings: { snk: { __collect: collected } },
       };
@@ -129,14 +126,15 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
       assert.deepEqual(seenBody.chat_template_kwargs, { enable_thinking: false });
       const msgs = seenBody.messages as Array<{ role: string; content: string }>;
       assert.equal(msgs[0].role, 'system');
-      assert.equal(msgs[0].content, 'Translate the following text into Portuguese. Respond in text.');
+      assert.match(msgs[0].content, /real-time translator/);
+      assert.match(msgs[0].content, /Portuguese/);
       assert.equal(msgs[1].content, 'Translate from English to Portuguese:\nhello world-1');
       assert.deepEqual(seenBody.stop, ['\n\n']);
 
-      const payloads = collected.received.map((r) => r.payload as { text: string; final: boolean });
-      assert.equal(payloads.filter((p) => !p.final).length, 2);
-      const finalMsg = payloads.find((p) => p.final);
-      assert.equal(finalMsg?.text, 'Olá mundo');
+      // in_txt: a tradução sai SOMENTE pela porta out_txt (phrase) no final
+      const texts = collected.received.map((r) => String(r.payload));
+      assert.equal(texts.length, 1);
+      assert.match(texts[0], /Olá\s*mundo/);
     } finally {
       await srv.close();
     }
@@ -246,7 +244,7 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
             { id: 'snk', type: 'sink.collect' },
           ],
           edges: [
-            { from: 'src.out', to: 'asr.in', capacity: 8, overflow: 'block' },
+            { from: 'src.out', to: 'asr.in_wav', capacity: 8, overflow: 'block' },
             { from: 'asr.out', to: 'snk.parcs', capacity: 8, overflow: 'block' },
           ],
           bindings: { snk: { __collect: { received: [] } } },

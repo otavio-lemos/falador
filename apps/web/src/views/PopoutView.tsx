@@ -45,10 +45,10 @@ export function PopoutView() {
     return () => { alive = false; };
   }, [flowName, panel, serviceId]);
 
-  // Entrada de chat quando o fluxo possui nó de entrada (input.chat ou capture.ffmpeg unificado ADR-011).
+  // Entrada de chat quando o fluxo possui nó de entrada (input.chat ou capture unificado ADR-011).
   const inputMode = useMemo<'apps' | 'chat'>(() => {
     if (!flow) return 'chat';
-    return flow.nodes.some((n) => n.type === 'input.chat' || n.type === 'capture.ffmpeg') ? 'chat' : 'apps';
+    return flow.nodes.some((n) => n.type === 'input.chat' || n.type === 'capture') ? 'chat' : 'apps';
   }, [flow]);
 
   const noop = () => { /* janela espelho: ações que mudam o flow não se aplicam */ };
@@ -73,6 +73,7 @@ export function PopoutView() {
           onToggleMicMute={noop}
           models={{ omlx: [], cache: [] }}
           apps={[]}
+          mics={[]}
           contextDocs={[]}
           onUploadDoc={noop}
           onRemoveDoc={noop}

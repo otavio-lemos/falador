@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo, Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { asrRealtime, asrLfm3, llmOmlx, postSse, postJsonBytes, payloadText } from '../src/index.ts';
+import { asrTranscript, asrLfm3, llmOmlx, postSse, postJsonBytes, payloadText } from '../src/index.ts';
 import type { NodeCtx, NodeRuntime } from '../../falador-graph/src/index.ts';
 
 type AnyCtx = NodeCtx & {
@@ -372,22 +372,27 @@ describe('asr.realtime.translate', () => {
 
 // ---- asr.realtime ----------------------------------------------------------
 
-describe('asr.realtime', () => {
+describe('asr.transcript', () => {
   test('valida params', () => {
-    assert.ok(asrRealtime.validateParams!({ url: 1 }).some((e) => e.path === 'params.url'));
-    assert.ok(asrRealtime.validateParams!({ inputRate: 0 }).some((e) => e.path === 'params.inputRate'));
-    assert.ok(asrRealtime.validateParams!({ serverVad: 'x' }).some((e) => e.path === 'params.serverVad'));
-    assert.ok(asrRealtime.validateParams!({ emitInterruptOnSpeech: 'x' }).some((e) => e.path === 'params.emitInterruptOnSpeech'));
-    assert.ok(asrRealtime.validateParams!({ outputRequired: 'x' }).some((e) => e.path === 'params.outputRequired'));
-    assert.ok(asrRealtime.validateParams!({ bargeInDebounceMs: -1 }).some((e) => e.path === 'params.bargeInDebounceMs'));
-    assert.ok(asrRealtime.validateParams!({ maxPendingMs: 0 }).some((e) => e.path === 'params.maxPendingMs'));
-    assert.equal(asrRealtime.validateParams!({ inputRate: 16000, serverVad: true, maxPendingMs: 1000, bargeInDebounceMs: 0, outputRequired: true }).length, 0);
-    assert.equal(asrRealtime.outputsFor!({})[0].required, false);
-    assert.equal(asrRealtime.outputsFor!({ outputRequired: true })[0].required, true);
-    assert.equal(asrRealtime.outputsFor!({ outputRequired: true })[1].required, false);
+    assert.ok(asrTranscript.validateParams!({ url: 1 }).some((e) => e.path === 'params.url'));
+    assert.ok(asrTranscript.validateParams!({ inputRate: 0 }).some((e) => e.path === 'params.inputRate'));
+    assert.ok(asrTranscript.validateParams!({ serverVad: 'x' }).some((e) => e.path === 'params.serverVad'));
+    assert.ok(asrTranscript.validateParams!({ emitInterruptOnSpeech: 'x' }).some((e) => e.path === 'params.emitInterruptOnSpeech'));
+    assert.ok(asrTranscript.validateParams!({ outputRequired: 'x' }).some((e) => e.path === 'params.outputRequired'));
+    assert.ok(asrTranscript.validateParams!({ bargeInDebounceMs: -1 }).some((e) => e.path === 'params.bargeInDebounceMs'));
+    assert.ok(asrTranscript.validateParams!({ maxPendingMs: 0 }).some((e) => e.path === 'params.maxPendingMs'));
+    assert.equal(asrTranscript.validateParams!({ inputRate: 16000, serverVad: true, maxPendingMs: 1000, bargeInDebounceMs: 0, outputRequired: true }).length, 0);
+    assert.equal(asrTranscript.outputs.length, 2, 'duas saídas: out_stream + out_txt');
+    assert.deepEqual(asrTranscript.outputs.map((o) => o.name), ['out_stream', 'out_txt']);
+    assert.equal(asrTranscript.outputs[0].type, 'tokens_parcial');
+    assert.equal(asrTranscript.outputs[1].type, 'phrase');
+    assert.equal(asrTranscript.inputs[0].name, 'in_wav');
+    assert.deepEqual(asrTranscript.validateParams!({ mode: 'full', flushSec: 10 }).length, 0);
+    assert.ok(asrTranscript.validateParams!({ mode: 'x' }).some((e) => e.path === 'params.mode'));
+    assert.ok(asrTranscript.validateParams!({ flushSec: 0 }).some((e) => e.path === 'params.flushSec'));
   });
 
-  test('conecta, recebe delta+completed, emite tokens_parcial e final', async () => {
+  test('conecta, recebe delta+completed, emite out_stream (sem porta final)', async () => {
     const ws = await wsMockServer({
       onConnection: (c) => {
         // após session.update, simula transcrição
@@ -404,17 +409,17 @@ describe('asr.realtime', () => {
       const ctx = makeCtx({ url: ws.url, inputRate: 16000, serverVad: true }, {
         __onCaption: (c: { text: string; final: boolean }) => captions.push(c),
       });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ws.connections.length >= 1, 3000);
       // envia audio para garantir fluxo (e também exercita append)
       await node.onInput('in', { seq: 1, ts: Date.now(), payload: pcm16(320) } as any);
       await waitFor(() => ctx._emitted.some((e) => (e.payload as any)?.final === true), 3000);
-      const finals = ctx._emitted.filter((e) => e.port === 'out' && (e.payload as any)?.final === true);
+      const finals = ctx._emitted.filter((e) => e.port === 'out_stream' && (e.payload as any)?.final === true);
       assert.ok(finals.some((e) => (e.payload as any).text === 'olá mundo'));
-      // final phrase também emitido
-      assert.ok(ctx._emitted.some((e) => e.port === 'final' && e.payload === 'olá mundo'));
-      assert.equal(ctx._counters['asr.realtime.turns'], 1);
+      // NÃO existe mais porta 'final': o fecho vem no próprio out com final:true
+      assert.ok(!ctx._emitted.some((e) => e.port === 'final'));
+      assert.equal(ctx._counters['asr.transcript.turns'], 1);
       assert.equal(captions.at(-1)?.text, 'olá mundo');
       assert.equal(captions.at(-1)?.final, true);
       assert.ok(captions.some((c) => !c.final && c.text === 'olá'));
@@ -435,7 +440,7 @@ describe('asr.realtime', () => {
     });
     try {
       const ctx = makeCtx({ url: ws.url, serverVad: true });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ctx._emitted.some((e) => (e.payload as any)?.final === true), 3000);
       assert.ok(ctx._logs.some((l) => l.level === 'error' && l.msg.includes('boom')));
@@ -448,12 +453,12 @@ describe('asr.realtime', () => {
     const ws = await wsMockServer();
     try {
       const ctx = makeCtx({ url: ws.url, serverVad: true });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ws.connections.length >= 1, 3000);
       // fecha a conexão do servidor
       ws.connections[0].close();
-      await waitFor(() => (ctx._counters['asr.realtime.reconnects'] ?? 0) >= 1, 3000);
+      await waitFor(() => (ctx._counters['asr.transcript.reconnects'] ?? 0) >= 1, 3000);
       await waitFor(() => ws.connections.length >= 2, 4000);
       await node.stop('done');
     } finally { await ws.close(); }
@@ -466,19 +471,19 @@ describe('asr.realtime', () => {
     const ws = await wsMockServer();
     try {
       const ctx = makeCtx({ url: ws.url, serverVad: true, maxPendingMs: 50 });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ws.connections.length >= 1, 3000);
       // força estado fechado fechando conexão e esperando reconnect agendar
       ws.connections[0].close();
-      await waitFor(() => (ctx._counters['asr.realtime.reconnects'] ?? 0) >= 1, 3000);
+      await waitFor(() => (ctx._counters['asr.transcript.reconnects'] ?? 0) >= 1, 3000);
       // neste momento ws está fechado/reconectando; envia áudio que ficará pending
       await node.onInput('in', { seq: 1, ts: Date.now(), payload: pcm16(320) } as any);
       await delay(120); // envelhece além de maxPendingMs
       await node.onInput('in', { seq: 2, ts: Date.now(), payload: pcm16(320) } as any);
       // quando reconectar, flush dropa stale
       await waitFor(() => ws.connections.length >= 2, 5000);
-      await waitFor(() => (ctx._counters['asr.realtime.pendingDropped'] ?? 0) >= 1, 3000);
+      await waitFor(() => (ctx._counters['asr.transcript.pendingDropped'] ?? 0) >= 1, 3000);
       await node.stop('done');
     } finally { await ws.close(); }
   });
@@ -491,12 +496,12 @@ describe('asr.realtime', () => {
     });
     try {
       const ctx = makeCtx({ url: ws.url, serverVad: true, emitInterruptOnSpeech: true, bargeInDebounceMs: 30 });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ctx._controls.some((c) => c.msg?.kind === 'interrupt'), 3000);
-      assert.ok(ctx._controls.some((c) => c.port === 'out' && c.msg.reason === 'speech_started'));
-      assert.ok(ctx._controls.some((c) => c.port === 'final'));
-      assert.equal(ctx._counters['asr.realtime.interrupts'], 1);
+      assert.ok(ctx._controls.some((c) => c.port === 'out_stream' && c.msg.reason === 'speech_started'));
+      assert.ok(ctx._controls.some((c) => c.port === 'out_txt'));
+      assert.equal(ctx._counters['asr.transcript.interrupts'], 1);
       await node.stop('done');
     } finally { await ws.close(); }
   });
@@ -505,7 +510,7 @@ describe('asr.realtime', () => {
     const ws = await wsMockServer();
     try {
       const ctx = makeCtx({ url: ws.url, serverVad: false, commitEveryMs: 50, silenceThresholdMs: 10 });
-      const node = asrRealtime.create(ctx) as NodeRuntime;
+      const node = asrTranscript.create(ctx) as NodeRuntime;
       await node.start();
       await waitFor(() => ws.connections.length >= 1, 3000);
       await node.onInput('in', { seq: 1, ts: Date.now(), payload: pcm16(320) } as any);
@@ -677,3 +682,77 @@ describe('llm.omlx', () => {
   });
 });
 
+
+test('asr.transcript full: VAD por silêncio fecha utterance antes do teto flushSec', async () => {
+  const original = globalThis.fetch;
+  const bodies: number[] = [];
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    const fd = init?.body as FormData;
+    const blob = fd.get('file') as Blob;
+    bodies.push(blob.size);
+    return new Response(JSON.stringify({ text: 'frase cortada no silêncio' }), { status: 200 });
+  }) as unknown as typeof fetch;
+  try {
+    const ctx = makeCtx({ mode: 'full', model: 'whisper', flushSec: 30, minSilenceMs: 300 }, {});
+    const emitted = (ctx as unknown as { _emitted: Array<{ port: string; payload: unknown }> })._emitted;
+    const node = asrTranscript.create(ctx) as NodeRuntime;
+    await node.start();
+    // 1,2 s de fala (RMS alto) + 0,4 s de silêncio (zeros) => fecha por VAD, não por flushSec(30)
+    const speech = new Uint8Array(16000 * 2 * 2);
+    const sdv = new DataView(speech.buffer);
+    for (let i = 0; i < speech.length; i += 2) sdv.setInt16(i, 8000, true);
+    const silence = new Uint8Array(16000 * 2 * 2); // zeros = silêncio
+    await node.onInput('in_wav', { seq: 1, ts: Date.now(), payload: speech } as never);
+    await node.onInput('in_wav', { seq: 2, ts: Date.now(), payload: silence } as never);
+    assert.equal(bodies.length, 1, 'POST disparado pelo VAD (1x)');
+    assert.ok(emitted.some((e) => e.port === 'out_txt' && e.payload === 'frase cortada no silêncio'));
+    await node.stop('done');
+    assert.ok(bodies.length <= 2, 'stop não repete POST à toa');
+  } finally { globalThis.fetch = original; }
+});
+
+test('asr.transcript full: janela só de silêncio NÃO vai ao modelo (sem "Thank you")', async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => { calls += 1; return new Response(JSON.stringify({ text: 'Thank you.' }), { status: 200 }); }) as unknown as typeof fetch;
+  try {
+    const ctx = makeCtx({ mode: 'full', model: 'whisper', flushSec: 30, minSilenceMs: 300, minSpeechMs: 300 }, {});
+    const emitted = (ctx as unknown as { _emitted: Array<{ port: string; payload: unknown }> })._emitted;
+    const node = asrTranscript.create(ctx) as NodeRuntime;
+    await node.start();
+    // 1,2 s de silêncio puro (zeros) => deve descartar sem POST
+    await node.onInput('in_wav', { seq: 1, ts: Date.now(), payload: new Uint8Array(16000 * 2 * 1.2) } as never);
+    assert.equal(calls, 0, 'não deve POSTar janela de silêncio');
+    assert.equal(emitted.length, 0, 'não deve emitir texto');
+    const skipped = (ctx as unknown as { _counters: Record<string, number> })._counters['asr.transcript.skipped'];
+    assert.ok((skipped ?? 0) >= 1, 'conta janela descartada');
+    await node.stop('done');
+  } finally { globalThis.fetch = original; }
+});
+
+test('asr.transcript full: texto vazio NÃO perde áudio (carrega para a próxima janela)', async () => {
+  const original = globalThis.fetch;
+  const sizes: number[] = [];
+  let call = 0;
+  globalThis.fetch = (async (_u: string, init?: RequestInit) => {
+    sizes.push(((init?.body as FormData).get('file') as Blob).size);
+    call += 1;
+    const text = call === 1 ? '' : 'fala recuperada';
+    return new Response(JSON.stringify({ text }), { status: 200 });
+  }) as unknown as typeof fetch;
+  try {
+    const speech = new Uint8Array(16000 * 2); // 1 s com energia
+    const dv = new DataView(speech.buffer);
+    for (let i = 0; i < speech.length; i += 2) dv.setInt16(i, 8000, true);
+    const ctx = makeCtx({ mode: 'full', model: 'whisper', flushSec: 1, minSilenceMs: 100000, minSpeechMs: 300 }, {});
+    const emitted = (ctx as unknown as { _emitted: Array<{ payload: unknown }> })._emitted;
+    const node = asrTranscript.create(ctx) as NodeRuntime;
+    await node.start();
+    await node.onInput('in_wav', { seq: 1, ts: Date.now(), payload: speech } as never); // 1ª janela -> vazio
+    await node.onInput('in_wav', { seq: 2, ts: Date.now(), payload: speech } as never); // 2ª -> deve conter 2 s
+    assert.equal(sizes.length, 2, 'duas chamadas ao modelo');
+    assert.ok(sizes[1] > sizes[0] * 1.5, `2ª janela carrega o áudio anterior (${sizes[0]} -> ${sizes[1]})`);
+    await node.stop('done');
+    assert.ok(emitted.length >= 1, 'emitiu o texto da 2ª janela');
+  } finally { globalThis.fetch = original; }
+});

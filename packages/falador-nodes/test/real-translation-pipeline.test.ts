@@ -12,7 +12,7 @@ import { describe, test, before, after } from 'node:test';
 import { createRegistry, runGraph, sinkCollect, type FlowSpec } from '../../falador-graph/src/index.ts';
 import { registerFaladorNodes } from '../src/index.ts';
 import { sourceTone } from '../../falador-graph/src/index.ts';
-import { sinkCaptions } from '../src/sinks.ts';
+import { outSpeech } from '../src/sinks.ts';
 import { postJsonBytes } from '../src/sse.ts';
 import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,7 +65,7 @@ const produtorEn: any = {
   }),
 };
 
-// Create registry once at module level (registerFaladorNodes already includes captureFfmpeg, sinkCaptions, sinkCollect)
+// Create registry once at module level (registerFaladorNodes already includes captureInput, outSpeech, sinkCollect)
 const registry = registerFaladorNodes(createRegistry())
   .register(sourceTone)
   .register(produtorEn)
@@ -162,7 +162,7 @@ cat > "${playedPcm}"
       },
       { __onCaption: () => {} },
     );
-    const node = sinkCaptions.create(ctx) as any;
+    const node = outSpeech.create(ctx) as any;
     await node.start();
     await node.onInput('in', { seq: 1, ts: 1, payload: { text: 'Primeira frase de teste', final: true } } as any);
     await node.onInput('in', { seq: 2, ts: 2, payload: { text: 'Segunda frase de teste', final: true } } as any);
@@ -205,7 +205,7 @@ cat > "${pcmFile}"
       },
       { __onCaption: () => {} },
     );
-    const node = sinkCaptions.create(ctx) as any;
+    const node = outSpeech.create(ctx) as any;
     await node.start();
     await node.onInput('in', { seq: 1, ts: 1, payload: { text: 'Esta é uma frase longa de teste para verificar a qualidade do áudio streaming. O modelo deve gerar fala contínua sem interrupções ou pops audíveis.', final: true } } as any);
     await node.stop('done');

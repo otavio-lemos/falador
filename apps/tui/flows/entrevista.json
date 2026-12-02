@@ -5,18 +5,16 @@
   "nodes": [
     {
       "id": "input",
-      "type": "capture.ffmpeg",
+      "type": "capture",
       "params": {
         "input": "",
-        "chunkMs": 80,
         "backend": "sck",
-        "placeholder": "Digite a pergunta ou pedido (Enter para enviar)...",
         "isDefault": true
       }
     },
     {
       "id": "asr",
-      "type": "asr.realtime",
+      "type": "asr.transcript",
       "params": {
         "model": "/Users/otaviolemos/.cache/huggingface/hub/models--mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit/snapshots/fdebf7b2af834a1db4b8a3c99ab7480b333adf9e",
         "serverVad": true,
@@ -25,14 +23,8 @@
     },
     {
       "id": "transcricao",
-      "type": "sink.captions",
-      "params": {
-        "mode": "callback",
-        "showParcials": true,
-        "outputMode": "write",
-        "language": "English",
-        "isDefault": false
-      }
+      "type": "out.speech",
+      "params": {}
     },
     {
       "id": "turno",
@@ -76,14 +68,8 @@
     },
     {
       "id": "sugestao",
-      "type": "sink.captions",
-      "params": {
-        "mode": "callback",
-        "showParcials": true,
-        "outputMode": "write",
-        "language": "English",
-        "isDefault": true
-      }
+      "type": "out.speech",
+      "params": {}
     },
     {
       "id": "revisao",
@@ -94,38 +80,32 @@
     },
     {
       "id": "aprovada",
-      "type": "sink.captions",
-      "params": {
-        "mode": "callback",
-        "showParcials": true,
-        "outputMode": "write",
-        "language": "English",
-        "isDefault": false
-      }
+      "type": "out.speech",
+      "params": {}
     }
   ],
   "edges": [
     {
-      "from": "input.out",
-      "to": "asr.in",
+      "from": "input.out_wav",
+      "to": "asr.in_wav",
       "capacity": 32,
       "overflow": "drop_oldest",
       "ttlMs": 1500
     },
     {
-      "from": "input.out_text",
+      "from": "input.out_txt",
       "to": "assistente.in",
       "capacity": 16,
       "overflow": "drop_oldest"
     },
     {
-      "from": "asr.out",
-      "to": "transcricao.in",
+      "from": "asr.out_stream",
+      "to": "transcricao.in_stream",
       "capacity": 64,
       "overflow": "drop_oldest"
     },
     {
-      "from": "asr.out",
+      "from": "asr.out_stream",
       "to": "turno.in",
       "capacity": 16,
       "overflow": "drop_oldest"
@@ -144,7 +124,7 @@
     },
     {
       "from": "decisao.auto",
-      "to": "sugestao.in",
+      "to": "sugestao.in_stream",
       "capacity": 8,
       "overflow": "block"
     },
@@ -156,7 +136,7 @@
     },
     {
       "from": "revisao.out",
-      "to": "aprovada.phrase",
+      "to": "aprovada.in_txt",
       "capacity": 8,
       "overflow": "block"
     }

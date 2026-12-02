@@ -176,14 +176,15 @@ export function validateFlow(raw: FlowSpec, registry: Map<string, NodeTypeDef>):
     outEdges.get(fromNode)!.push(ve);
   }
 
-  // V2: in-degree <= 1 por (nó, porta), exceto portas do tipo 'tool' (ADR-008).
+  // V2: in-degree <= 1 por (nó, porta), exceto portas do tipo 'tool' (ADR-008) ou multi:true.
   // Portas de capability ('decider', 'gate', 'validator') mantêm in-degree <= 1.
   const inEdges = new Map<string, ValidatedEdge[]>();
   for (const e of edges) {
     const key = `${e.toNode}.${e.toPort}`;
     if (!inEdges.has(key)) inEdges.set(key, []);
     inEdges.get(key)!.push(e);
-    if (e.portType !== 'tool' && inEdges.get(key)!.length > 1) {
+    const dp = portOf(nodes.get(e.toNode)!.def, e.toPort, 'in');
+    if (e.portType !== 'tool' && !dp?.multi && inEdges.get(key)!.length > 1) {
       throw new GraphError('IN_DEGREE_EXCEEDED', `edges→${key}`, 'porta de entrada recebe no máximo 1 edge (use merge.*)');
     }
   }

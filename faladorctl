@@ -35,11 +35,15 @@ OMLX_KEY_ARG=""
 # Formato: nome|porta|health_path|comando|timeout_s
 # Nota: NÃO passar --model-dir para o omlx se ~/.omlx/settings.json já existir, pois o omlx
 # persiste flags de CLI por cima do settings.json (apagando model_dirs como ~/.lmstudio/models).
+ASR_MODEL="${FALADOR_ASR_MODEL:-$SNAP_NEMOTRON_ASR}"
+TTS_MODEL="${FALADOR_TTS_MODEL:-$SNAP_LFM3_AUDIO}"
+OMNI_MODEL="${FALADOR_OMNI_MODEL:-$SNAP_LFM3_OMNI}"
+
 SERVICES=(
   "omlx|8080|/v1/models|omlx serve --host 127.0.0.1 --port 8080${OMLX_KEY_ARG}|30"
-  "asr|8090|/v1/models|\"$VENV_PYTHON\" \"$VENV_DIR/lib/python3.12/site-packages/mlx_audio/server.py\" --host 127.0.0.1 --port 8090 --realtime-model \"$SNAP_NEMOTRON_ASR\"|60"
-  "tts|8091|/health|\"$VENV_PYTHON\" services/sts-sidecar.py --model \"$SNAP_LFM3_AUDIO\" --port 8091|30"
-  "omni|8092|/health|\"$VENV_PYTHON\" services/omni-sidecar.py --model \"$SNAP_LFM3_OMNI\" --port 8092|45"
+  "asr|8090|/v1/models|\"$VENV_PYTHON\" \"$VENV_DIR/lib/python3.12/site-packages/mlx_audio/server.py\" --host 127.0.0.1 --port 8090 --realtime-model \"$ASR_MODEL\"|60"
+  "tts|8091|/health|\"$VENV_PYTHON\" services/sts-sidecar.py --model \"$TTS_MODEL\" --port 8091|30"
+  "omni|8092|/health|\"$VENV_PYTHON\" services/omni-sidecar.py --model \"$OMNI_MODEL\" --port 8092|45"
   "web|8787|/api/catalog|node apps/web-server.mjs|15"
 )
 

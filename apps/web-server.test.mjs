@@ -213,9 +213,9 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
       stopWhenSourcesDone: false,
       nodes: [
         { id: 'chat', type: 'input.chat', params: {} },
-        { id: 'out', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out', type: 'out.speech', params: {} },
       ],
-      edges: [{ from: 'chat.parcs', to: 'out.in', capacity: 8, overflow: 'block' }],
+      edges: [{ from: 'chat.parcs', to: 'out.in_stream', capacity: 8, overflow: 'block' }],
     };
 
     try {
@@ -308,7 +308,7 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
       // (a.2) flow_invalid no runner grava diretamente em web.log mesmo sem stderr redirect
       const invalidFlow = {
         version: 1,
-        nodes: [{ id: 'asr', type: 'asr.realtime', params: {} }],
+        nodes: [{ id: 'asr', type: 'asr.transcript', params: {} }],
         edges: [],
       };
       const invalidRun = await fetch(`${baseUrl}/api/run`, {
@@ -326,11 +326,11 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
         nodes: [
           { id: 'src', type: 'source.tone', params: { count: 1, prefix: 'oi' } },
           { id: 'llm', type: 'llm.omlx', params: { baseUrl: 'http://127.0.0.1:1', model: 'LFM3-1.7B-MLX-4bit', historyMax: 0 } },
-          { id: 'out', type: 'sink.captions', params: { mode: 'callback' } },
+          { id: 'out', type: 'out.speech', params: {} },
         ],
         edges: [
           { from: 'src.out', to: 'llm.in', capacity: 4, overflow: 'block' },
-          { from: 'llm.out', to: 'out.in', capacity: 4, overflow: 'block' },
+          { from: 'llm.out', to: 'out.in_stream', capacity: 4, overflow: 'block' },
         ],
       };
       const errNodeRun = await fetch(`${baseUrl}/api/run`, {
@@ -460,9 +460,9 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
       stopWhenSourcesDone: false,
       nodes: [
         { id: 'chat', type: 'input.chat', params: { placeholder: 'teste' } },
-        { id: 'out', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out', type: 'out.speech', params: {} },
       ],
-      edges: [{ from: 'chat.out', to: 'out.in', capacity: 4, overflow: 'block' }],
+      edges: [{ from: 'chat.out', to: 'out.in_stream', capacity: 4, overflow: 'block' }],
     };
 
     const ctls = [];
@@ -580,9 +580,9 @@ describe('apps/web-server.mjs — RAG genérico, reset-history e exportação p�
       version: 1, stopWhenSourcesDone: false,
       nodes: [
         { id: 'chat', type: 'input.chat', params: {} },
-        { id: 'out', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'out', type: 'out.speech', params: {} },
       ],
-      edges: [{ from: 'chat.out', to: 'out.in', capacity: 4, overflow: 'block' }],
+      edges: [{ from: 'chat.out', to: 'out.in_stream', capacity: 4, overflow: 'block' }],
     };
     const ctls = [];
     try {

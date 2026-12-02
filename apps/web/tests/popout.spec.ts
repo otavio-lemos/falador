@@ -2,7 +2,7 @@
 // página central e vivo (anexa ao run por SSE, sem iniciar run). Cobre:
 //  - botão ↗ da conversa e do painel de logs abrindo a URL/janela certas;
 //  - botões ↗ individuais dos 4 serviços de log (web, asr, omlx, tts) abrindo 4 janelas independentes;
-//  - /popout/chat e /popout/terminal com capture.ffmpeg (ADR-011, igual a especialista-ti) exibindo
+//  - /popout/chat e /popout/terminal com capture (ADR-011, igual a especialista-ti) exibindo
 //    o campo de digitação (#live-chat-input) + botão Enviar visíveis dentro do viewport e habilitados
 //    assim que o SSE emite `event: attached`;
 //  - /popout/log?service=omlx exibindo o bloco de log do omlx mesmo quando o localStorage só tem ['web'].
@@ -12,18 +12,18 @@ import type { AddressInfo } from 'node:net';
 
 const FLOW_NAME = 'teste-popout';
 
-// Usa capture.ffmpeg (backend: 'chat') — exatamente como especialista-ti.json e demais flows reais (ADR-011).
+// Usa capture (backend: 'chat') — exatamente como especialista-ti.json e demais flows reais (ADR-011).
 const CHAT_FLOW = {
   name: FLOW_NAME,
-  description: 'fluxo de chat para teste (ADR-011 capture.ffmpeg)',
+  description: 'fluxo de chat para teste (ADR-011 capture)',
   approvalLevel: 'non_readonly',
   nodes: [
-    { id: 'input', type: 'capture.ffmpeg', params: { backend: 'chat', placeholder: 'Escreva', isDefault: true } },
+    { id: 'input', type: 'capture', params: { backend: 'chat', isDefault: true } },
     { id: 'assistente', type: 'llm.omlx', params: { model: 'LFM3-1.7B-MLX-4bit' } },
     { id: 'legenda', type: 'sink.captions', params: { outputMode: 'write', isDefault: true } },
   ],
   edges: [
-    { from: 'input.out_text', to: 'assistente.in' },
+    { from: 'input.out', to: 'assistente.in' },
     { from: 'assistente.out', to: 'legenda.in' },
   ],
 };

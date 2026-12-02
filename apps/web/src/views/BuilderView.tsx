@@ -22,12 +22,13 @@ interface Props {
   onEditFlow: () => void;
   models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
   apps: string[];
+  mics: { id: number; name: string }[];
   onRefreshApps: () => void;
   onServiceStatus?: (status: ServiceStatusMap) => void;
 }
 
 export function BuilderView({
-  catalog, currentFlow, description, runner, registerActions, onFlowLoaded, onSaved, onEditFlow, models, apps, onRefreshApps, onServiceStatus,
+  catalog, currentFlow, description, runner, registerActions, onFlowLoaded, onSaved, onEditFlow, models, apps, mics, onRefreshApps, onServiceStatus,
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<FNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
@@ -51,7 +52,21 @@ export function BuilderView({
     return () => { alive = false; };
   }, [currentFlow, catalog, setNodes, setEdges, onFlowLoaded]);
 
-  const buildFlow = useCallback(() => rfToFlow(nodes, edges, { ...meta, description: description || meta.description }), [nodes, edges, meta, description]);
+  const buildFlow = useCallback(() => {
+    const f = rfToFlow(nodes, edges, { ...meta, description: description || meta.description });
+    return {
+      ...f,
+      nodes: f.nodes.map((n) => {
+        if (n.type !== 'translate.llm') return n;
+        const p = n.params ?? {};
+        const model = typeof p.model === 'string' && p.model.trim() ? p.model : 'Hy-MT2-1.8B-8bit';
+        const targetLanguage = typeof p.targetLanguage === 'string' && p.targetLanguage.trim() && p.targetLanguage !== '-' && p.targetLanguage !== '—'
+          ? p.targetLanguage
+          : 'Portuguese';
+        return { ...n, params: { ...p, model, targetLanguage } };
+      }),
+    };
+  }, [nodes, edges, meta, description]);
 
   const onConnect = useCallback((c: Connection) => {
     setEdges((es) => addEdge({ ...c, id: `e-${c.source}-${c.sourceHandle}-${c.target}-${c.targetHandle}`, data: { capacity: 16, overflow: 'block' } }, es));
@@ -62,7 +77,7 @@ export function BuilderView({
       const target = ns.find((n) => n.id === id);
       const enforceUniqueDefault =
         target &&
-        (target.data.type === 'capture.ffmpeg' || target.data.type === 'sink.captions') &&
+        target.data.type === 'capture' &&
         params.isDefault === true;
       return ns.map((n) => {
         if (n.id !== id) {
@@ -72,10 +87,8 @@ export function BuilderView({
           return n;
         }
         let nextParams = params;
-        if (n.data.type === 'sink.captions') {
-          if (nextParams.model !== n.data.params?.model && (nextParams.model === '-' || nextParams.model === '—')) {
-            nextParams = { ...nextParams, outputMode: 'write' };
-          } else if (
+        if (n.data.type === 'out.speech') {
+          if (
             typeof nextParams.model === 'string' &&
             nextParams.model.trim() !== '' &&
             nextParams.model !== '-' &&
@@ -108,26 +121,19 @@ export function BuilderView({
     const id = newNodeId(type);
     const outputs = type === 'decision.llm' ? [{ name: 'auto', type: 'tokens_parcial' }] : (cn?.outputs ?? []);
     const defaultParams: Record<string, unknown> =
-      type === 'capture.ffmpeg'
+      type === 'capture'
         ? {
             backend: 'sck',
             input: '',
             chunkMs: 80,
-            isDefault: !nodes.some((n) => n.data.type === 'capture.ffmpeg'),
+            isDefault: !nodes.some((n) => n.data.type === 'capture'),
             placeholder: 'Digite sua mensagem ou comando (Enter para enviar)...',
           }
-        : type === 'sink.captions'
+        : type === 'out.speech'
           ? {
               model: 'LiquidAI--LFM3-Audio-2B-MLX-8bit',
-              mode: 'callback',
-              showParcials: true,
-              outputMode: 'write',
-              language: 'Portuguese',
               voice: 'female',
-              ttsUrl: 'http://127.0.0.1:8091',
               playbackRate: 1.25,
-              maxQueue: 2,
-              isDefault: !nodes.some((n) => n.data.type === 'sink.captions'),
             }
         : type === 'decision.llm'
           ? { options: ['auto'] }
@@ -143,8 +149,8 @@ export function BuilderView({
                     ? { timeoutMs: 8000, maxResults: 5 }
                     : type === 'tool.crawler'
                       ? { maxPages: 5, maxDepth: 1, sameOriginOnly: true }
-                      : type === 'translate.llm.omlx' || type === 'translate.llm.splash'
-                        ? { model: 'LiquidAI--LFM3-1.7B-MLX-4bit', targetLanguage: 'Portuguese', enableThinking: false }
+                      : type === 'translate.llm'
+                        ? { model: 'Hy-MT2-1.8B-8bit', sourceLanguage: '', targetLanguage: 'Portuguese' }
                         : type === 'human.approve'
                           ? { mode: 'non_readonly' }
                           : {};
@@ -187,7 +193,7 @@ export function BuilderView({
   const lastCaption = runner.testMode ? runner.captions.at(-1) : undefined;
   const collectEntries = Object.entries(runner.collectResults ?? {});
   const displayDesc = description || meta.description;
-  const chatNode = nodes.find((n) => n.data.type === 'input.chat' || n.data.type === 'capture.ffmpeg');
+  const chatNode = nodes.find((n) => n.data.type === 'input.chat' || n.data.type === 'capture');
   const sendBuilderChat = async () => {
     const t = chatDraft.trim();
     if (!t || !runner.running) return;
@@ -228,7 +234,7 @@ export function BuilderView({
             selectedId={selectedId} onSelect={setSelectedId}
             onParamsChange={onParamsChange} onAddNode={onAddNode}
             metrics={runner.metrics} events={runner.events} running={runner.running}
-            models={models} apps={apps} onRefreshApps={onRefreshApps}
+            models={models} apps={apps} mics={mics} onRefreshApps={onRefreshApps}
           />
         </div>
       </div>
@@ -242,7 +248,7 @@ export function BuilderView({
                 size="sm"
                 labelText="Enviar prompt"
                 hideLabel
-                placeholder={String(chatNode.data.params.placeholder ?? 'Digite seu prompt e pressione Enter…')}
+                placeholder="Digite seu prompt e pressione Enter…"
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void sendBuilderChat(); } }}

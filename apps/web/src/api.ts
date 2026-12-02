@@ -62,6 +62,10 @@ export interface ModelsResponse {
   omlx: string[];
   cache: string[];
   details?: OmlxModelDetail[];
+  /** Modelos cuja classe implementa create_streaming_session (suportam /v1/realtime). */
+  streaming?: string[];
+  /** Modelos dedicados de tradução detectados dinamicamente. */
+  translation?: string[];
 }
 export async function fetchModels(): Promise<ModelsResponse> {
   return (await fetch(`/api/models?_t=${Date.now()}`, { cache: 'no-store' })).json();
@@ -93,6 +97,7 @@ export interface ServiceStatusMap {
 }
 export interface ServiceStatusResult {
   services: ServiceStatusMap;
+  loadedModels?: { tts?: string | null; omni?: string | null; asr?: string[] };
   ts: number;
 }
 export async function fetchServiceStatus(): Promise<ServiceStatusResult> {

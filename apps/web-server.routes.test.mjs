@@ -57,7 +57,7 @@ test('GET /api/catalog devolve o catálogo real com nós declarando portas', asy
   assert.ok(Array.isArray(body), 'catálogo deve expor array de nós');
   assert.ok(body.length >= 20, `esperado >= 20 nós, veio ${body.length}`);
   const types = new Set(body.map((n) => n.type));
-  for (const expected of ['capture.ffmpeg', 'asr.realtime', 'llm.omlx', 'decision.llm', 'human.approve', 'exec.command', 'agent.tools', 'input.chat', 'sink.captions']) {
+  for (const expected of ['capture', 'asr.transcript', 'llm.omlx', 'decision.llm', 'human.approve', 'exec.command', 'agent.tools', 'input.chat', 'out.speech']) {
     assert.ok(types.has(expected), `catálogo sem ${expected}`);
   }
   for (const node of body) {
@@ -300,11 +300,11 @@ test('auditoria: eventos audit chegam no SSE e o export (webhook) carrega sessio
     nodes: [
       { id: 'input', type: 'input.chat', params: {} },
       { id: 'agente', type: 'agent.tools', params: { baseUrl: llmUrl, model: 'exec-model', validatorModel: 'val-model', approvalPolicy: 'always', maxSteps: 4 } },
-      { id: 'out', type: 'sink.captions', params: { mode: 'callback', outputMode: 'write' } },
+      { id: 'out', type: 'out.speech', params: {} },
     ],
     edges: [
       { from: 'input.out', to: 'agente.in' },
-      { from: 'agente.out', to: 'out.in' },
+      { from: 'agente.out', to: 'out.in_stream' },
     ],
   };
 
@@ -402,9 +402,9 @@ test('GET/POST /api/audio-mute valida boolean, mantém estado da janela e propag
     stopWhenSourcesDone: false,
     nodes: [
       { id: 'inp', type: 'input.chat', params: {} },
-      { id: 'out', type: 'sink.captions', params: { mode: 'callback', outputMode: 'write' } },
+      { id: 'out', type: 'out.speech', params: {} },
     ],
-    edges: [{ from: 'inp.out', to: 'out.phrase' }],
+    edges: [{ from: 'inp.out', to: 'out.in_txt' }],
   };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
@@ -460,9 +460,9 @@ test('POST /api/audio-mute durante/após encerramento abrupto do child nunca der
     stopWhenSourcesDone: true,
     nodes: [
       { id: 'src', type: 'source.tone', params: { count: 1, intervalMs: 10 } },
-      { id: 'out', type: 'sink.captions', params: { mode: 'callback', outputMode: 'write' } },
+      { id: 'out', type: 'out.speech', params: {} },
     ],
-    edges: [{ from: 'src.out', to: 'out.phrase' }],
+    edges: [{ from: 'src.out', to: 'out.in_txt' }],
   };
   for (let i = 0; i < 5; i++) {
     const ctl = new AbortController();
@@ -484,4 +484,88 @@ test('POST /api/audio-mute durante/após encerramento abrupto do child nunca der
   const health = await api('/api/audio-mute');
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { muted: false });
+});
+
+test('POST /api/services/start falha explicitamente (400) se modelo da tela não existe localmente (sem fallback)', async () => {
+  const r = await post('/api/services/start', {
+    services: ['tts'],
+    models: { tts: 'org/modelo-inexistente-xyz-999' },
+  });
+  assert.equal(r.status, 400);
+  const body = await r.json();
+  assert.equal(body.ok, false);
+  assert.match(String(body.error ?? ''), /modelo-inexistente-xyz-999/i);
+});
+
+test('GET /api/services/status expõe loadedModels para o Runner aguardar troca de modelo', async () => {
+  const r = await api('/api/services/status');
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.ok(body.services && typeof body.services === 'object');
+  assert.ok(body.loadedModels && typeof body.loadedModels === 'object');
+  assert.ok('tts' in body.loadedModels && 'omni' in body.loadedModels);
+});
+
+test('POST /api/services/start e /stop rejeitam nomes inválidos com 400 (anti-injeção)', async () => {
+  const r1 = await post('/api/services/start', { services: ['tts; rm -rf /tmp/x'] });
+  assert.equal(r1.status, 400);
+  const b1 = await r1.json();
+  assert.equal(b1.ok, false);
+
+  const r2 = await post('/api/services/stop', { services: ['$(whoami)'] });
+  assert.equal(r2.status, 400);
+  const b2 = await r2.json();
+  assert.equal(b2.ok, false);
+});
+
+test('GET /assets (diretório estático) cai no index.html em vez de dar EISDIR 500', async () => {
+  const r = await api('/assets');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type') ?? '', /text\/html/);
+});
+
+test('POST /api/services/start detecta modelo diferente no /health e agenda restart com modelo da tela', async () => {
+  const fakeTts = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model: '/cache/models--LiquidAI--LFM3-Audio-2B-MLX-8bit/snapshots/old', ready: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => fakeTts.listen(0, '127.0.0.1', () => r()));
+  const prevTtsUrl = process.env.FALADOR_TTS_URL;
+  process.env.FALADOR_TTS_URL = `http://127.0.0.1:${fakeTts.address().port}`;
+  const spawned = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    spawned.push({ cmd, args, env: opts?.env });
+    return {
+      on: (ev, cb) => { if (ev === 'exit') queueMicrotask(cb); },
+      unref: () => {},
+    };
+  };
+  const srv2 = createWebServer({ spawnFn: fakeSpawn });
+  await new Promise((r) => srv2.listen(0, '127.0.0.1', () => r()));
+  try {
+    const r = await fetch(`http://127.0.0.1:${srv2.address().port}/api/services/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ services: ['tts'], models: { tts: 'mlx-community/Kokoro-82M-bf16' } }),
+    });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.restarted, ['tts']);
+    assert.match(String(body.resolvedModels?.tts ?? ''), /Kokoro-82M-bf16/);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(spawned.length, 2);
+    assert.deepEqual(spawned[0].args, ['stop', 'tts']);
+    assert.deepEqual(spawned[1].args, ['start', 'tts']);
+    assert.match(String(spawned[1].env?.FALADOR_TTS_MODEL ?? ''), /Kokoro-82M-bf16/);
+  } finally {
+    process.env.FALADOR_TTS_URL = prevTtsUrl;
+    await new Promise((r) => srv2.close(() => r()));
+    await new Promise((r) => fakeTts.close(() => r()));
+  }
 });

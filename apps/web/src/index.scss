@@ -55,7 +55,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
   border-radius: 0 !important;
 }
 .app-body { flex: 1; min-height: 0; display: flex; position: relative; }
-.view { flex: 1; min-width: 0; display: flex; }
+.view { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; }
 .view--hidden { display: none; }
 
 // ---- top bar (Builder — mesmo layout executivo da tela Workflow) ----
@@ -296,7 +296,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .pe-warn { @include type-style('helper-text-01'); color: var(--cds-support-warning); margin-top: $spacing-02; }
 
 // ---- tela de execução (layout executivo Carbon) ----
-.live2 { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: $bg-app; }
+.live2 { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; height: 100%; background: $bg-app; }
 
 .live2-top {
   display: grid;
@@ -1000,7 +1000,11 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 }
 .live-chat-entry-role {
   @include type-style('label-01');
-  color: $txt-1;
+  background: var(--accent);
+  color: #fff;
+  padding: 1px 6px;
+  border-radius: 2px;
+  line-height: 1.4;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1059,7 +1063,7 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
     margin: $spacing-02 0 $spacing-01;
     &:first-child { margin-top: 0; }
   }
-  p { margin: 0 0 $spacing-02; &:last-child { margin-bottom: 0; } }
+  p { font-size: inherit; line-height: inherit; margin: 0 0 $spacing-02; &:last-child { margin-bottom: 0; } }
   ul, ol { margin: 0 0 $spacing-02; padding-left: $spacing-05; &:last-child { margin-bottom: 0; } }
   hr { border: 0; border-top: 1px solid $border-1; margin: $spacing-02 0; }
   pre {
@@ -1309,6 +1313,11 @@ body { background: $bg-app; color: $txt-1; font-family: 'IBM Plex Sans', system-
 .logs-panel-services {
   min-width: 240px;
   .cds--multi-select__wrapper { width: 100%; }
+  // menu aberto do MultiSelect precisa ficar ACIMA do `<pre.logs-terminal>`
+  // (o terminal tem stacking próprio e cobria o último item do menu — regressão
+  // capturada por logs-services-menu.spec.ts em 2026-12-01)
+  .cds--multi-select,
+  .cds--list-box__wrapper { position: relative; z-index: 30; }
 }
 // Pill de status do turno centralizado na barra (Parado/Pensando/.../Aguardando).
 .logs-panel-status {

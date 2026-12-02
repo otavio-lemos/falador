@@ -2,7 +2,7 @@
 # capture-sidecar — sounddevice (PortAudio) → stdout PCM s16le mono contínuo.
 # POR QUE: ffmpeg 9.0.2 avfoundation captura só ~25% dos samples nesta máquina
 # (medido 2026-11-19 em BlackHole E mic, AGENTS.md §4); PortAudio captura 100%.
-# Mesmo contrato de stdout do capture.ffmpeg: bytes crus, chunks de --chunk-ms.
+# Mesmo contrato de stdout do capture: bytes crus, chunks de --chunk-ms.
 # stdout = SÓ PCM; logs vão para stderr.
 import argparse
 import sys
@@ -12,7 +12,7 @@ import numpy as np
 import sounddevice as sd
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--device', default='BlackHole', help='nome (substring) ou índice PortAudio de device de ENTRADA')
+ap.add_argument('--device', default='', help='nome (substring) ou índice PortAudio de device de ENTRADA; vazio = padrão do sistema')
 ap.add_argument('--rate', type=int, default=16000, help='sample rate de SAÍDA (resample do clock nativo)')
 ap.add_argument('--chunk-ms', type=int, default=80)
 ap.add_argument('--list', action='store_true', help='lista devices de entrada (JSON) e sai')
@@ -30,6 +30,12 @@ if a.list:
 if a.device.isdigit():
     inputs = [i for i, d in enumerate(devs) if d['max_input_channels'] > 0]
     dev = inputs[int(a.device)]
+elif a.device.strip() == '':
+    # vazio = device de ENTRADA padrão do sistema (PortAudio). Não usar substring
+    # fixa ('Microfone') — quebra em macOS com outro idioma.
+    dev = sd.default.device[0]
+    if dev is None or dev < 0:
+        dev = next(i for i, d in enumerate(devs) if d['max_input_channels'] > 0)
 else:
     dev = next(i for i, d in enumerate(devs)
                if d['max_input_channels'] > 0 and a.device.lower() in d['name'].lower())

@@ -16,23 +16,23 @@ test('builder loads a real workflow and canvas', async ({ page }) => {
   // o flow default é carregado do /api/flows com nome real e contagem de nós
   await expect(page.getByRole('heading', { name: 'especialista-ti' })).toBeVisible();
   await expect(page.getByText(/14 nós[\s·]*14 conexões/)).toBeVisible();
-  // paleta unificada Input com capture.ffmpeg único (sem input.chat)
+  // paleta unificada Input com capture único (sem input.chat)
   const inputCat = page.locator('.pal-cat').filter({ has: page.locator('.pal-cat-head', { hasText: 'Input' }) }).first();
   await expect(inputCat).toBeVisible();
-  await expect(inputCat.locator('.pal-item-id', { hasText: 'capture.ffmpeg' })).toBeVisible();
+  await expect(inputCat.locator('.pal-item-id', { hasText: 'capture' })).toBeVisible();
   await expect(page.locator('.palette .pal-item-id', { hasText: 'input.chat' })).toHaveCount(0);
-  // paleta unificada Output com sink.captions único (sem sink.playback / tts.sts)
-  const outputCat = page.locator('.pal-cat').filter({ has: page.locator('.pal-cat-head', { hasText: 'Output' }) }).first();
-  await expect(outputCat).toBeVisible();
-  await expect(outputCat.locator('.pal-item-id', { hasText: 'sink.captions' })).toBeVisible();
+  // paleta: Speech com out.speech único (sem sink.playback / tts.sts)
+  const speechCat = page.locator('.pal-cat').filter({ has: page.locator('.pal-cat-head', { hasText: 'Speech' }) }).last();
+  await expect(speechCat).toBeVisible();
+  await expect(speechCat.locator('.pal-item-id', { hasText: 'out.speech' })).toBeVisible();
   await expect(page.locator('.palette .pal-item-id', { hasText: 'sink.playback' })).toHaveCount(0);
   await expect(page.locator('.palette .pal-item-id', { hasText: 'tts.sts' })).toHaveCount(0);
   await expect(page.locator('.fnode-title-main', { hasText: /^Input 1$/ })).toBeVisible();
   await expect(page.locator('.fnode-title-main', { hasText: /^Transcription 1$/ })).toBeVisible();
-  await expect(page.locator('.fnode-title-main', { hasText: /^Output 2$/ })).toBeVisible();
+  await expect(page.locator('.fnode-title-main', { hasText: /^Speech 1$/ })).toBeVisible();
   // nós reais do canvas (rótulo visível é o id curto do nó)
-  await expect(page.getByText('capture.ffmpeg').first()).toBeVisible();
-  await expect(page.getByText('asr.realtime').first()).toBeVisible();
+  await expect(page.getByText('capture').first()).toBeVisible();
+  await expect(page.getByText('asr.transcript').first()).toBeVisible();
 });
 
 test('model manager groups models and searches', async ({ page }) => {
@@ -45,13 +45,16 @@ test('model manager groups models and searches', async ({ page }) => {
 
 test('node editor exposes capture app reload and language controls', async ({ page }) => {
   await page.getByRole('button', { name: 'Builder' }).click();
-  await page.locator('.react-flow__node').filter({ hasText: 'capture.ffmpeg' }).click();
-  await expect(page.getByRole('dialog', { name: 'Propriedades de capture.ffmpeg' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Recarregar apps com áudio ativo' })).toBeVisible();
+  await page.locator('.react-flow__node').filter({ hasText: 'capture' }).click();
+  await expect(page.getByRole('dialog', { name: 'Propriedades de capture' })).toBeVisible();
+  // em chat o seletor de apps não aparece; trocar para Aplicações expõe o reload
+  await page.getByRole('combobox', { name: 'backend' }).click();
+  await page.getByRole('option', { name: /Apps — áudio/ }).click();
+  await expect(page.getByRole('button', { name: 'Recarregar aplicativos' })).toBeVisible();
   await page.getByRole('button', { name: 'Fechar editor' }).click();
 
-  await page.locator('.react-flow__node').filter({ hasText: 'asr.realtime' }).click();
-  await expect(page.getByRole('dialog', { name: 'Propriedades de asr.realtime' })).toBeVisible();
+  await page.locator('.react-flow__node').filter({ hasText: 'asr.transcript' }).click();
+  await expect(page.getByRole('dialog', { name: 'Propriedades de asr.transcript' })).toBeVisible();
   await expect(page.getByText('Nenhum modelo encontrado', { exact: false })).not.toBeVisible();
 });
 
@@ -79,7 +82,7 @@ test('chat derives STT, agent, TTS and playback; thoughts toggle uses collapsed 
     const response = await route.fetch();
     const payload = await response.json();
     if (!payload.flow.nodes.some((n: any) => n.id === 'asr')) {
-      payload.flow.nodes.push({ id: 'asr', type: 'asr.realtime', params: {} });
+      payload.flow.nodes.push({ id: 'asr', type: 'asr.transcript', params: {} });
       payload.flow.edges.push({ from: 'asr.out', to: 'agente.parcs' });
     }
     payload.flow.nodes.push(
@@ -125,8 +128,7 @@ test('chat derives STT, agent, TTS and playback; thoughts toggle uses collapsed 
 
   await expect(page.locator('.live-chat-entry--user')).toContainText('opa blz?');
   await expect(page.locator('.live-chat-entry--stt')).toContainText('fala transcrita ao vivo');
-  await expect(page.locator('.live-chat-entry--stt')).toContainText('Input 1');
-  await expect(page.locator('.live-chat-entry--stt')).toContainText('ASR');
+  await expect(page.locator('.live-chat-entry--stt')).toContainText('Transcription 1');
   await expect(page.locator('.live-chat-entry--agent')).toContainText('Opa, tudo bem? Como posso ajudar?');
   await expect(page.locator('.live-chat-entry--agent')).toContainText('Agent');
   await expect(page.locator('.live-chat-entry--agent-step')).toContainText('Passo 1');
@@ -220,8 +222,8 @@ test('unified Input and Output stages use instance selectors and sync with topba
   await page.reload();
 
   await page.getByRole('button', { name: 'Runner' }).click();
-  // mini-mapa mostra o mesmo nome do componente no workflow (especialista-ti tem Output 1 e Output 2)
-  await expect(page.locator('.wf-minimap text', { hasText: /^Output 2$/ })).toBeVisible();
+  // mini-mapa mostra o mesmo nome do componente no workflow (especialista-ti tem Speech 1 e Speech 2)
+  await expect(page.locator('.wf-minimap text', { hasText: /^Speech 2$/ })).toBeVisible();
 
   const inputStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Input' }) }).first();
   await expect(inputStage).toBeVisible();
@@ -229,14 +231,17 @@ test('unified Input and Output stages use instance selectors and sync with topba
 
   const inputInstCombo = inputStage.getByRole('combobox').nth(0);
   const inputModeCombo = inputStage.getByRole('combobox').nth(1);
-  await expect(inputStage.getByRole('combobox')).toHaveCount(2);
   await expect(inputInstCombo).toContainText('1');
-  await expect(inputModeCombo).toContainText('Aplicações');
+  await expect(inputModeCombo).toContainText('Chat');
   await expect(page.getByRole('button', { name: 'Recarregar apps de áudio' })).toHaveCount(0);
 
   await inputModeCombo.click();
-  await expect(inputStage.getByRole('option')).toHaveText(['Aplicações', 'Microfone', 'Chat']);
+  await expect(inputStage.getByRole('option')).toHaveText(['Apps', 'Mic', 'Chat']);
 
+  await page.getByRole('option', { name: 'Apps', exact: true }).click();
+  await expect(inputModeCombo).toContainText('Apps');
+
+  await inputModeCombo.click();
   await page.getByRole('option', { name: 'Chat', exact: true }).click();
   await expect(page.locator('.wf-minimap .wf-mm-node')).toHaveCount(14);
   const useVoiceBtn = page.getByRole('button', { name: 'Usar voz' });
@@ -245,7 +250,7 @@ test('unified Input and Output stages use instance selectors and sync with topba
   await expect.poll(() => page.evaluate(() => localStorage.getItem('falador.inputMode'))).toBe('chat');
 
   await inputModeCombo.click();
-  await page.getByRole('option', { name: 'Microfone', exact: true }).click();
+  await page.getByRole('option', { name: 'Mic', exact: true }).click();
   const useChatBtn = page.getByRole('button', { name: 'Usar chat' });
   await expect(useChatBtn).toBeVisible();
   await expect(useChatBtn).toHaveAttribute('aria-pressed', 'true');
@@ -257,34 +262,29 @@ test('unified Input and Output stages use instance selectors and sync with topba
   await expect.poll(() => page.evaluate(() => localStorage.getItem('falador.inputMode'))).toBe('chat');
 
   await page.getByRole('button', { name: 'Usar voz' }).click();
-  await expect(inputModeCombo).toContainText('Microfone');
+  await expect(inputModeCombo).toContainText('Mic');
   await expect(page.getByRole('button', { name: 'Usar chat' })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('falador.inputMode'))).toBe('mic');
 
-  // Output unificado com instâncias ([Instância] [Modelo] [Idioma]; padrão em especialista-ti é Output 2)
-  const outputStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).first();
+  // Speech unificado com instâncias ([Instância] [Modelo] [Voz] [Velocidade])
+  const outputStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Speech' }) }).first();
   await expect(outputStage).toBeVisible();
-  await expect(outputStage).toHaveClass(/stage-dd--triple/);
-  await expect(outputStage.getByRole('combobox')).toHaveCount(3);
+  await expect(outputStage.getByRole('combobox')).toHaveCount(4);
   const outInstCombo = outputStage.getByRole('combobox').nth(0);
   const outModelCombo = outputStage.getByRole('combobox').nth(1);
-  const outLangCombo = outputStage.getByRole('combobox').nth(2);
-  await expect(outInstCombo).toContainText('2');
-  await expect(outModelCombo).toContainText('— (só escrever)');
-  await expect(outLangCombo).toBeDisabled();
-  await expect(outputStage.locator('.stage-dd-solution')).toHaveText('NODE.JS:8787');
+  await expect(outInstCombo).toContainText('1');
+  await expect(outputStage.locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
 
-  // Alterar Output 1 para modelo de voz ativa MLX-AUDIO:8091 sem alterar Output 2 (padrão)
+  // Alterar Speech 1 para modelo de voz ativa MLX-AUDIO:8091
   await outInstCombo.click();
   await expect(outputStage.getByRole('option')).toHaveText(['1', '2']);
   await outputStage.getByRole('option', { name: '1', exact: true }).click();
   await outModelCombo.click();
   await outputStage.getByRole('option').filter({ hasText: /LFM3-Audio/ }).first().click();
   await expect(outModelCombo).toContainText(/LFM3-Audio/);
-  await expect(outLangCombo).toBeEnabled();
   await expect(outputStage.locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
 
-  // Botão speaker da topbar = mute local desta janela (não toca Output/nós): alterna sem mudar a etapa.
+  // Botão speaker da topbar = mute local desta janela (não toca Speech/nós): alterna sem mudar a etapa.
   const muteBtn = page.getByRole('button', { name: 'Mutar esta janela' });
   await expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
   await muteBtn.click();
@@ -546,7 +546,7 @@ test('especialista-ti runner bar, 2-lane minimap with 14 nodes, ask_user gate an
   await expect(stageLabels.filter({ hasText: 'WebSearch' }).first()).toBeVisible();
   await expect(stageLabels.filter({ hasText: 'Crawler' }).first()).toBeVisible();
   await expect(stageLabels.filter({ hasText: 'MCP' }).first()).toBeVisible();
-  await expect(stageLabels.filter({ hasText: 'Output' }).first()).toBeVisible();
+  await expect(stageLabels.filter({ hasText: 'Speech' }).first()).toBeVisible();
 
   // Exec/SSH possui dropdown com Transport (Local / SSH) e modo (DRY-RUN / EXEC ATIVO)
   const execStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Exec/SSH' }) }).first();

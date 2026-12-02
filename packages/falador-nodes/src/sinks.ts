@@ -1,4 +1,4 @@
-// falador-nodes — sinks: legenda no terminal e reprodução de áudio (afplay).
+// falador-nodes — sinks: Fala em streaming (out.speech) e reprodução de áudio (afplay).
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
@@ -7,52 +7,36 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ControlMsg, NodeCtx, NodeRuntime, NodeTypeDef } from '../../falador-graph/src/index.ts';
 import { payloadText } from './sse.ts';
+import { detectSourceLanguage } from './translate-llm.ts';
 import { ttsSts as _ttsSts } from './tts-sts.ts';
 import type { AudioChunkPayload } from './tts-sts.ts';
-import type { TraceMeta } from './trace.ts';
 
-// ---- sink.captions (Output unificado: Escrever + Falar) ---------------------
+// ---- out.speech (Fala: síntese + playback em streaming, sem escrever legenda) ----
 
-export const sinkCaptions: NodeTypeDef = {
-  type: 'sink.captions',
+export const outSpeech: NodeTypeDef = {
+  type: 'out.speech',
   sink: true,
   paramNames: [
-    'mode',
-    'showParcials',
-    'outputFile',
-    'outputMode',
-    'isDefault',
-    'ttsUrl',
-    'language',
+    'model',
     'voice',
+    'targetLanguage',
+    'playbackRate',
+    'ttsUrl',
     'sampleRateHz',
     'timeoutMs',
     'maxTextChars',
     'player',
-    'playbackRate',
     'maxQueue',
-    'model',
   ],
   bindingNames: ['__onCaption', '__isAudioMuted', '__registerAudioMuteListener'],
   inputs: [
-    { name: 'in', type: 'tokens_parcial' },
-    { name: 'phrase', type: 'phrase' },
+    { name: 'in_stream', type: 'tokens_parcial', required: false, multi: true },
+    { name: 'in_txt', type: 'phrase', required: false, multi: true },
   ],
   outputs: [],
   validateParams: (p) => {
     const errs: { path: string; code: string; message: string }[] = [];
-    if (p.mode !== undefined && p.mode !== 'stdout' && p.mode !== 'callback') {
-      errs.push({ path: 'params.mode', code: 'INVALID_PARAM', message: "mode deve ser 'stdout' | 'callback'" });
-    }
-    if (p.outputMode !== undefined && p.outputMode !== 'write' && p.outputMode !== 'speak') {
-      errs.push({ path: 'params.outputMode', code: 'INVALID_PARAM', message: "outputMode deve ser 'write' | 'speak'" });
-    }
-    for (const k of ['showParcials', 'isDefault'] as const) {
-      if (p[k] !== undefined && typeof p[k] !== 'boolean') {
-        errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser boolean` });
-      }
-    }
-    for (const k of ['outputFile', 'ttsUrl', 'language', 'voice', 'player', 'model'] as const) {
+    for (const k of ['model', 'voice', 'ttsUrl', 'player'] as const) {
       if (p[k] !== undefined && typeof p[k] !== 'string') {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser string` });
       }
@@ -68,15 +52,7 @@ export const sinkCaptions: NodeTypeDef = {
     return errs;
   },
   create: (ctx: NodeCtx): NodeRuntime => {
-    const mode = (ctx.params.mode as 'stdout' | 'callback' | undefined) ?? 'stdout';
-    const showParcials = (ctx.params.showParcials as boolean | undefined) ?? true;
-    const outputFile = (ctx.params.outputFile as string | undefined);
-    const rawOutputMode = (ctx.params.outputMode as 'write' | 'speak' | undefined) ?? 'write';
     const rawModel = typeof ctx.params.model === 'string' ? ctx.params.model.trim() : undefined;
-    const outputMode: 'write' | 'speak' =
-      ctx.params.model === '-' || ctx.params.model === '—' || rawModel === '-' || rawModel === '—'
-        ? 'write'
-        : rawOutputMode;
     const isOmni = Boolean(rawModel && /lfm.*omni/i.test(rawModel));
     const isLfmAudio = Boolean(rawModel && /lfm.*audio/i.test(rawModel));
     const rawParamUrl = typeof ctx.params.ttsUrl === 'string' ? ctx.params.ttsUrl.trim() : '';
@@ -88,27 +64,23 @@ export const sinkCaptions: NodeTypeDef = {
       ? (isOmni ? 'http://127.0.0.1:8092' : isLfmAudio ? 'http://127.0.0.1:8091' : (rawParamUrl || 'http://127.0.0.1:8091'))
       : rawParamUrl;
     const ttsUrl = resolvedTtsUrl.replace(/\/+$/, '');
-    const language = (ctx.params.language as string | undefined) ?? 'Portuguese';
     const voice = (ctx.params.voice as string | undefined) ?? 'female';
+    const defaultLang = typeof ctx.params.targetLanguage === 'string' && ctx.params.targetLanguage.trim()
+      ? ctx.params.targetLanguage.trim()
+      : '';
     const sampleRateHz = (ctx.params.sampleRateHz as number | undefined) ?? 24000;
     const timeoutMs = (ctx.params.timeoutMs as number | undefined) ?? 60_000;
     const maxTextChars = (ctx.params.maxTextChars as number | undefined) ?? 1400;
     const player = (ctx.params.player as string | undefined) ?? '/opt/homebrew/bin/ffplay';
     const playbackRate = (ctx.params.playbackRate as number | undefined) ?? 1.25;
-    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 2;
-    const cb = ctx.bindings.__onCaption as
-      | ((c: { text: string; final: boolean; trace?: TraceMeta }) => void)
+    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 16;
+    const onCaption = ctx.bindings.__onCaption as
+      | ((c: { text: string; final: boolean; trace?: unknown }) => void)
       | undefined;
     const isAudioMuted = ctx.bindings.__isAudioMuted as (() => boolean) | undefined;
     const registerMute = ctx.bindings.__registerAudioMuteListener as
       | ((fn: (muted: boolean) => void) => (() => void) | void)
       | undefined;
-
-    // stream de arquivo aberto só se outputFile definido
-    let fileStream: ReturnType<typeof createWriteStream> | null = null;
-    if (outputFile) {
-      fileStream = createWriteStream(outputFile, { flags: 'a', encoding: 'utf-8' });
-    }
 
     let pending = 0;
     let dropped = 0;
@@ -117,14 +89,18 @@ export const sinkCaptions: NodeTypeDef = {
     let clearGen = -1;
     let activeCtrl: AbortController | null = null;
     let activeChild: ChildProcess | null = null;
-    // Fila só de pendentes (o item em reprodução não entra aqui). Ao atrasar, derruba backlog antigo e mantém o mais recente.
-    const speakQueue: Array<{ text: string; gen: number }> = [];
+    let spokenWords: string[] = [];
+    const recentClauses: Array<{ norm: string; words: string[]; ts: number }> = [];
+
+    type QueueItem = { text: string; language: string; gen: number; trace?: unknown; prefetched?: Promise<Response | null> };
+    const speakQueue: QueueItem[] = [];
     let speakPump: Promise<void> = Promise.resolve();
 
     const unsubMute = registerMute?.((muted: boolean) => {
       if (muted) {
         clearGen = generation;
         generation += 1;
+        spokenWords = [];
         activeCtrl?.abort();
         activeCtrl = null;
         if (activeChild) {
@@ -136,117 +112,119 @@ export const sinkCaptions: NodeTypeDef = {
       }
     });
 
-    function write(text: string, final: boolean): void {
-      if (!text) return;
-      if (!final) {
-        if (!showParcials) return;
-        const line = text.length > 120 ? '…' + text.slice(-119) : text;
-        process.stdout.write(`\r${line}\u001B[K`);
-      } else {
-        process.stdout.write(`\r${text}\u001B[K\n`);
-        // salva só linhas finais no arquivo
-        if (fileStream) fileStream.write(text + '\n');
-      }
-      ctx.metrics.counter('sink.captions.messages', 1);
-    }
-
-    // Fala em streaming: o sidecar manda PCM s16le por frame (80 ms) enquanto o
-    // modelo gera e o player toca em paralelo. O 1º som cai de "frase inteira
-    // sintetizada" (~1,2 s) para ~0,2 s.
-    async function synthesizeAndPlay(text: string, myGen: number): Promise<void> {
-      if (ctx.signal.aborted || myGen !== generation || isAudioMuted?.() === true) return;
+    function startTtsFetch(text: string, language: string, myGen: number): Promise<Response | null> {
       const clean = text.replace(/\s+/g, ' ').trim();
-      if (!clean) return;
       const truncated = clean.length > maxTextChars ? clean.slice(0, maxTextChars) + '…' : clean;
-
       const ctrl = new AbortController();
-      activeCtrl = ctrl;
+      if (!activeCtrl) activeCtrl = ctrl;
       const onAbort = () => ctrl.abort();
       ctx.signal.addEventListener('abort', onAbort, { once: true });
-      const tTts = Date.now();
-      let res: Response;
-      try {
-        res = await fetch(`${ttsUrl}/tts-stream`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ text: truncated, language, voice, sample_rate: sampleRateHz }),
-          // timeoutMs cobre só a espera pelo 1º chunk (o corpo flui até o fim da fala)
-          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(timeoutMs)]),
-        });
-      } catch (e: unknown) {
-        const err = e as Error;
-        if (err?.name !== 'AbortError' && !ctx.signal.aborted && myGen === generation) {
-          ctx.log('error', `output.tts falhou: ${err?.message ?? String(e)}`);
-          ctx.metrics.counter('sink.captions.tts_errors', 1);
-        }
-        return;
-      } finally {
-        ctx.signal.removeEventListener('abort', onAbort);
-        if (activeCtrl === ctrl) activeCtrl = null;
-      }
 
-      if (!res.ok || !res.body) {
-        ctx.log('error', `output.tts: /tts-stream respondeu HTTP ${res.status}`);
-        ctx.metrics.counter('sink.captions.tts_errors', 1);
-        return;
-      }
-      if (ctx.signal.aborted || myGen !== generation || isAudioMuted?.() === true) return;
+      return fetch(`${ttsUrl}/tts-stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text: truncated,
+          language,
+          voice,
+          sample_rate: sampleRateHz,
+          ...(rawModel && rawModel !== '-' && rawModel !== '—' ? { model: rawModel } : {}),
+        }),
+        signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(timeoutMs)]),
+      })
+        .then((res) => {
+          if (!res.ok || !res.body) {
+            ctx.log('error', `out.speech: /tts-stream respondeu HTTP ${res.status}`);
+            ctx.metrics.counter('out.speech.tts_errors', 1);
+            return null;
+          }
+          return res;
+        })
+        .catch((e: unknown) => {
+          const err = e as Error;
+          if (err?.name !== 'AbortError' && !ctx.signal.aborted && myGen === generation) {
+            ctx.log('error', `out.speech falhou: ${err?.message ?? String(e)}`);
+            ctx.metrics.counter('out.speech.tts_errors', 1);
+          }
+          return null;
+        })
+        .finally(() => {
+          ctx.signal.removeEventListener('abort', onAbort);
+          if (activeCtrl === ctrl) activeCtrl = null;
+        });
+    }
+
+    async function playResponse(item: QueueItem): Promise<void> {
+      if (ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) return;
+      const tTts = Date.now();
+      const res = await (item.prefetched ?? startTtsFetch(item.text, item.language, item.gen));
+      if (!res || !res.body) return;
+      if (ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) return;
 
       const sr = Number(res.headers.get('x-sample-rate')) || sampleRateHz;
       const args = ['-f', 's16le', '-ar', String(sr), '-ch_layout', 'mono', '-nodisp', '-autoexit', '-loglevel', 'error'];
       if (playbackRate !== 1) args.push('-af', `atempo=${playbackRate}`);
       args.push('-');
-      ctx.log('info', `fala: "${clean.slice(0, 80)}" (streaming ${sr} Hz)`);
+      ctx.log('info', `fala: "${item.text.slice(0, 80)}" (streaming ${sr} Hz)`);
 
       const tPlay = Date.now();
       let bytes = 0;
+      let captioned = false;
       try {
         await new Promise<void>((resolve, reject) => {
           const p = spawn(player, args, { stdio: ['pipe', 'ignore', 'ignore'] });
           activeChild = p;
-          let settled = false;
-          const onPlayAbort = () => {
-            try { p.kill('SIGKILL'); } catch { /* ignore */ }
-          };
-          const done = (err?: Error) => {
-            if (settled) return;
-            settled = true;
-            ctx.signal.removeEventListener('abort', onPlayAbort);
+          p.on('error', (err) => {
             if (activeChild === p) activeChild = null;
-            if (err) reject(err);
-            else resolve();
-          };
-          ctx.signal.addEventListener('abort', onPlayAbort, { once: true });
-          p.on('error', (err) => done(err));
-          p.on('close', (code) => {
-            if (code === 0 || code === null || myGen !== generation) done();
-            else done(new Error(`${player} exit ${code}`));
+            reject(err);
           });
-          p.stdin?.on('error', () => { /* EPIPE ao interromper */ });
-          // Sem esperar drain: o stdin absorve a frase (~KB) e o sidecar termina de
-          // gerar rápido em vez de ficar preso no ritmo da reprodução.
+          p.on('close', () => {
+            if (activeChild === p) activeChild = null;
+            resolve();
+          });
+          p.stdin?.on('error', () => { /* ffplay morto antes do fim do pipe (barge-in) */ });
+
+          const reader = res.body!.getReader();
           void (async () => {
             try {
-              for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-                if (myGen !== generation || p.exitCode !== null || isAudioMuted?.() === true) break;
-                bytes += chunk.byteLength;
-                p.stdin?.write(Buffer.from(chunk));
+              while (true) {
+                if (item.gen !== generation || ctx.signal.aborted || isAudioMuted?.() === true) {
+                  await reader.cancel().catch(() => {});
+                  try { p.kill('SIGKILL'); } catch { /* ignore */ }
+                  break;
+                }
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0 && p.stdin && !p.stdin.destroyed) {
+                  bytes += value.byteLength;
+                  if (!captioned && item.gen === generation && !ctx.signal.aborted) {
+                    captioned = true;
+                    try { onCaption?.({ text: item.text, final: true, trace: item.trace }); } catch { /* noop */ }
+                  }
+                  if (!p.stdin.write(value)) {
+                    await new Promise<void>((r) => p.stdin!.once('drain', r));
+                  }
+                }
               }
-            } catch { /* abort/EPIPE */ }
-            try { p.stdin?.end(); } catch { /* ignore */ }
+            } catch { /* stream abortado */ } finally {
+              if (p.stdin && !p.stdin.destroyed) {
+                try { p.stdin.end(); } catch { /* ignore */ }
+              }
+            }
           })();
         });
-        if (myGen === generation) {
-          ctx.metrics.timer('sink.captions.ttft.ms', tPlay - tTts);
-          ctx.metrics.timer('sink.captions.playback.ms', Date.now() - tPlay);
+
+        if (item.gen === generation && bytes > 0) {
+          ctx.metrics.timer('out.speech.ttft.ms', tPlay - tTts);
+          ctx.metrics.timer('out.speech.playback.ms', Date.now() - tPlay);
           ctx.log(
             'info',
             `playback ok (${((Date.now() - tPlay) / 1000).toFixed(1)}s, ${(bytes / 1024).toFixed(0)} KB)`,
           );
         }
       } catch (e: unknown) {
-        if (myGen === generation && !ctx.signal.aborted) {
-          ctx.log('error', `output.playback: ${String(e)}`);
+        if (item.gen === generation && !ctx.signal.aborted) {
+          ctx.log('error', `out.speech.playback: ${String(e)}`);
         }
       }
     }
@@ -256,10 +234,17 @@ export const sinkCaptions: NodeTypeDef = {
         while (!stopped) {
           const next = speakQueue.shift();
           if (!next) break;
+          if (!next.prefetched && next.gen === generation && !ctx.signal.aborted && isAudioMuted?.() !== true) {
+            next.prefetched = startTtsFetch(next.text, next.language, next.gen);
+          }
+          const ahead = speakQueue[0];
+          if (ahead && !ahead.prefetched && ahead.gen === generation && !ctx.signal.aborted && isAudioMuted?.() !== true) {
+            ahead.prefetched = startTtsFetch(ahead.text, ahead.language, ahead.gen);
+          }
           try {
-            await synthesizeAndPlay(next.text, next.gen);
+            await playResponse(next);
           } catch (e: unknown) {
-            ctx.log('error', `output.playback: ${String(e)}`);
+            ctx.log('error', `out.speech.playback: ${String(e)}`);
           } finally {
             if (next.gen > clearGen) pending = Math.max(0, pending - 1);
           }
@@ -267,77 +252,217 @@ export const sinkCaptions: NodeTypeDef = {
       }).catch(() => { /* mantém cadeia viva */ });
     }
 
-    function enqueueSpeak(text: string): void {
-      if (outputMode !== 'speak' || stopped || ctx.signal.aborted || isAudioMuted?.() === true) return;
+    function enqueueSpeak(text: string, trace?: unknown, explicitLang?: string): void {
+      if (stopped || ctx.signal.aborted) return;
       const clean = text.replace(/\s+/g, ' ').trim();
       if (!clean) return;
-      // pending conta item em reprodução + pendentes na fila
+      if (isAudioMuted?.() === true) {
+        try { onCaption?.({ text: clean, final: true, trace }); } catch { /* noop */ }
+        return;
+      }
+      const language = explicitLang || defaultLang || detectSourceLanguage(clean);
       while (pending >= maxQueue && speakQueue.length > 0) {
-        speakQueue.shift(); // descarta backlog antigo; mantém o mais recente
+        speakQueue.shift();
         pending -= 1;
         dropped += 1;
-        ctx.metrics.counter('sink.captions.dropped', 1);
+        ctx.metrics.counter('out.speech.dropped', 1);
       }
       if (pending >= maxQueue) {
         dropped += 1;
-        ctx.metrics.counter('sink.captions.dropped', 1);
-        ctx.log('warn', `output: fila de fala cheia, mantendo a mais recente (${dropped} descartada(s))`);
+        ctx.metrics.counter('out.speech.dropped', 1);
+        ctx.log('warn', `out.speech: fila de fala cheia, mantendo a mais recente (${dropped} descartada(s))`);
         return;
       }
-      speakQueue.push({ text: clean, gen: generation });
+      speakQueue.push({ text: clean, language, gen: generation, trace });
       pending += 1;
-      if (dropped > 0) ctx.log('warn', `output: backlog antigo descartado para manter ao vivo (${dropped} total)`);
+      if (dropped > 0) ctx.log('warn', `out.speech: backlog antigo descartado para manter ao vivo (${dropped} total)`);
       pumpSpeak();
     }
 
+    const normWord = (w: string) => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+
+    function isDuplicateRecentClause(text: string): boolean {
+      const now = Date.now();
+      while (recentClauses.length > 0 && (now - recentClauses[0].ts > 60_000 || recentClauses.length > 40)) {
+        recentClauses.shift();
+      }
+      const words = text.trim().split(/\s+/).map(normWord).filter(Boolean);
+      if (words.length === 0) return true;
+      const norm = words.join(' ');
+      for (const prev of recentClauses) {
+        if (prev.norm === norm) return true;
+        if (words.length >= 3 && prev.words.length >= 3) {
+          if (prev.norm.includes(norm) || norm.includes(prev.norm)) {
+            const minLen = Math.min(words.length, prev.words.length);
+            const maxLen = Math.max(words.length, prev.words.length);
+            if (minLen / maxLen >= 0.5) return true;
+          }
+          // Sobreposição ordenada de palavras (ex.: "And according to Fedor" vs "According to Fedor")
+          let j = 0;
+          let matched = 0;
+          for (const w of words) {
+            const idx = prev.words.indexOf(w, j);
+            if (idx >= 0) {
+              matched += 1;
+              j = idx + 1;
+            }
+          }
+          if (matched / Math.max(words.length, prev.words.length) >= 0.5) return true;
+        }
+      }
+      return false;
+    }
+
+    function recordAndSpeak(text: string, trace?: unknown, explicitLang?: string): void {
+      const clean = text.trim();
+      if (!clean) return;
+      const sentences = clean.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [clean];
+      for (const rawSent of sentences) {
+        const sent = rawSent.trim();
+        if (!sent || isDuplicateRecentClause(sent)) continue;
+        const words = sent.split(/\s+/).map(normWord).filter(Boolean);
+        recentClauses.push({ norm: words.join(' '), words, ts: Date.now() });
+        enqueueSpeak(sent, trace, explicitLang);
+      }
+    }
+
+    function alignNewWords(incomingText: string, isFinal = false): string[] {
+      const words = incomingText.trim() ? incomingText.trim().split(/\s+/) : [];
+      if (words.length === 0) return [];
+      if (spokenWords.length === 0) return words;
+
+      // Longest Common Prefix (LCP) normalizado no nível de palavras.
+      let lcp = 0;
+      const limit = Math.min(spokenWords.length, words.length);
+      while (lcp < limit && normWord(spokenWords[lcp]) === normWord(words[lcp])) {
+        lcp += 1;
+      }
+      if (lcp > 0) {
+        return words.slice(lcp);
+      }
+
+      // Se o começo foi revisado mas o fim já falado aparece como âncora no novo texto,
+      // alinha após a última âncora falada para não repetir.
+      const tailLen = Math.min(3, spokenWords.length);
+      const tail = spokenWords.slice(-tailLen).map(normWord);
+      for (let i = words.length - tailLen; i >= 0; i -= 1) {
+        let match = true;
+        for (let j = 0; j < tailLen; j += 1) {
+          if (normWord(words[i + j]) !== tail[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          return words.slice(i + tailLen);
+        }
+      }
+
+      // No final do turno ativo, nunca tratar revisão total como turno novo:
+      // usa diferença de contagem de palavras para não repetir o que já foi falado.
+      if (isFinal) {
+        return words.slice(spokenWords.length);
+      }
+
+      // Turno novo sem sobreposição com o anterior: reinicia o histórico falado.
+      spokenWords = [];
+      return words;
+    }
+
+    function drainCommittedClause(unspokenWords: string[]): string[] | null {
+      const joined = unspokenWords.join(' ');
+      const re = /[,;:.!?]+(?:\s+|$)/g;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(joined)) !== null) {
+        const prefix = joined.slice(0, match.index + match[0].length).trim();
+        const clauseWords = prefix.split(/\s+/).filter(Boolean);
+        if (clauseWords.length >= 3) return clauseWords;
+      }
+      if (unspokenWords.length >= 14) {
+        return unspokenWords.slice(0, 10);
+      }
+      return null;
+    }
+
+    function modelMatches(expected: string, loaded: string): boolean {
+      const norm = (s: string) => {
+        const m = s.match(/models--([^/]+)/);
+        const raw = m ? m[1] : s;
+        return raw.replace(/^models--/, '').replace(/--/g, '/').toLowerCase();
+      };
+      const a = norm(expected);
+      const b = norm(loaded);
+      if (a === b) return true;
+      const aRepo = a.split('/').pop() ?? a;
+      const bRepo = b.split('/').pop() ?? b;
+      return aRepo === bRepo;
+    }
+
     return {
-      async start() {},
-      async onInput(_port, msg) {
+      async start() {
+        if (rawModel && rawModel !== '-' && rawModel !== '—') {
+          try {
+            const hRes = await fetch(`${ttsUrl}/health`, { signal: AbortSignal.timeout(1500) });
+            if (hRes.ok) {
+              const h = (await hRes.json()) as { model?: unknown };
+              if (typeof h?.model === 'string' && h.model.trim() && !modelMatches(rawModel, h.model)) {
+                const msg = `out.speech: sidecar em ${ttsUrl} está com modelo '${h.model}' em vez de '${rawModel}' (sem fallback)`;
+                ctx.log('error', msg);
+                throw new Error(msg);
+              }
+            }
+          } catch (e) {
+            if (e instanceof Error && e.message.includes('sem fallback')) throw e;
+          }
+        }
+      },
+      async onInput(port, msg) {
         if (msg.control) return;
         const pl = payloadText(msg.payload);
         if (!pl) return;
-        if (mode === 'callback') {
-          const trace =
-            msg.meta?.trace && typeof msg.meta.trace === 'object'
-              ? (msg.meta.trace as TraceMeta)
-              : undefined;
-          cb?.(trace ? { text: pl.text, final: pl.final, trace } : { text: pl.text, final: pl.final });
-          // também salva no arquivo quando em modo callback
-          if (fileStream && pl.final && pl.text) fileStream.write(pl.text + '\n');
-          if (pl.final) enqueueSpeak(pl.text);
+
+        if (port === 'in_txt' || pl.final) {
+          const metaLang = typeof (msg.meta as { targetLanguage?: unknown } | undefined)?.targetLanguage === 'string'
+            ? String((msg.meta as { targetLanguage?: unknown }).targetLanguage).trim()
+            : '';
+          const tailWords = alignNewWords(pl.text, true);
+          if (tailWords.length > 0) {
+            recordAndSpeak(tailWords.join(' '), msg.meta?.trace, metaLang || undefined);
+          }
+          spokenWords = [];
           return;
         }
-        const isParcs = typeof msg.payload === 'object' && msg.payload !== null;
-        if (isParcs && !pl.final && !showParcials) {
-          if (pl.final) enqueueSpeak(pl.text);
-          return;
-        }
-        write(pl.text, pl.final);
-        if (pl.final) enqueueSpeak(pl.text);
+
+        // Em in_stream, não sintetizar parciais mutáveis (final: false):
+        // translate.llm já fecha sentença por sentença em tempo real com final: true.
+        return;
       },
       async stop() {
         stopped = true;
+        spokenWords = [];
+        recentClauses.length = 0;
         if (typeof unsubMute === 'function') {
           try { unsubMute(); } catch { /* ignore */ }
         }
         speakQueue.length = 0;
         pending = 0;
         await speakPump.catch(() => {});
-        await new Promise<void>((res) => {
-          if (fileStream) fileStream!.end(res);
-          else res();
-        });
       },
       onControl(c: ControlMsg) {
-        if (c.kind === 'interrupt') {
+        if (c.kind === 'interrupt' || c.kind === 'cancel') {
+          clearGen = generation;
           generation += 1;
+          spokenWords = [];
+          recentClauses.length = 0;
           activeCtrl?.abort();
           activeCtrl = null;
           if (activeChild) {
             try { activeChild.kill('SIGKILL'); } catch { /* ignore */ }
             activeChild = null;
           }
-          ctx.metrics.counter('sink.captions.interrupted', 1);
+          speakQueue.length = 0;
+          pending = 0;
+          ctx.metrics.counter('out.speech.interrupted', 1);
         }
       },
     };
@@ -350,7 +475,7 @@ export const sinkPlayback: NodeTypeDef = {
   type: 'sink.playback',
   sink: true,
   paramNames: ['player', 'tempDir', 'maxQueue', 'playbackRate', 'muted'],
-  bindingNames: ['__isAudioMuted', '__registerAudioMuteListener'],
+  bindingNames: ['__onCaption', '__isAudioMuted', '__registerAudioMuteListener'],
   inputs: [{ name: 'in', type: 'audio_chunk' }],
   outputs: [],
   validateParams: (p) => {
@@ -372,8 +497,11 @@ export const sinkPlayback: NodeTypeDef = {
   create: (ctx: NodeCtx): NodeRuntime => {
     const player = (ctx.params.player as string | undefined) ?? '/usr/bin/afplay';
     const playbackRate = (ctx.params.playbackRate as number | undefined) ?? 1.25;
-    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 2;
+    const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 16;
     const muted = ctx.params.muted === true;
+    const onCaption = ctx.bindings.__onCaption as
+      | ((c: { text: string; final: boolean; trace?: unknown }) => void)
+      | undefined;
     const isAudioMuted = ctx.bindings.__isAudioMuted as (() => boolean) | undefined;
     const registerMute = ctx.bindings.__registerAudioMuteListener as
       | ((fn: (muted: boolean) => void) => (() => void) | void)
@@ -496,7 +624,6 @@ export const sinkPlayback: NodeTypeDef = {
         }
         queue.length = 0;
         pending = 0;
-        // espera a fala em curso terminar (não as demais) e limpa temp
         const dirToClean = dir;
         await pump.catch(() => {}).then(() => {
           if (dirToClean) return rm(dirToClean, { recursive: true, force: true }).catch(() => {});

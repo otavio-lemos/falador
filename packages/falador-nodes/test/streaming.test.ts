@@ -13,11 +13,11 @@ import {
   type NodeTypeDef,
 } from '../../falador-graph/src/index.ts';
 import { llmOmlx } from '../src/llm-omlx.ts';
-import { asrRealtime } from '../src/asr-realtime.ts';
+import { asrTranscript } from '../src/asr-transcript.ts';
 import { turnDetector } from '../src/turn-detector.ts';
 import { decisionLlm } from '../src/decision-llm.ts';
 import { humanApprove, type GateMeta } from '../src/human-approve.ts';
-import { sinkCaptions } from '../src/sinks.ts';
+import { outSpeech } from '../src/sinks.ts';
 import type { TraceMeta } from '../src/trace.ts';
 
 // ---- Helpers: HTTP & RFC-6455 WebSocket mock (zero deps) ------------------
@@ -547,18 +547,18 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
     };
 
     const collected = { received: [] as Array<{ payload: unknown }> };
-    const reg = createRegistry().register(pcmSrc).register(asrRealtime).register(sinkCollect);
+    const reg = createRegistry().register(pcmSrc).register(asrTranscript).register(sinkCollect);
     const flow: FlowSpec = {
       version: 1,
       stopWhenSourcesDone: false,
       nodes: [
         { id: 'src', type: 'source.pcm.burst' },
-        { id: 'asr', type: 'asr.realtime', params: { url: wsSrv.url, maxPendingMs: 120 } },
+        { id: 'asr', type: 'asr.transcript', params: { url: wsSrv.url, maxPendingMs: 120 } },
         { id: 'snk', type: 'sink.collect' },
       ],
       edges: [
-        { from: 'src.out', to: 'asr.in', capacity: 32, overflow: 'block' },
-        { from: 'asr.out', to: 'snk.parcs', capacity: 32, overflow: 'block' },
+        { from: 'src.out', to: 'asr.in_wav', capacity: 32, overflow: 'block' },
+        { from: 'asr.out_stream', to: 'snk.parcs', capacity: 32, overflow: 'block' },
       ],
       bindings: { snk: { __collect: collected } },
     };
@@ -570,8 +570,8 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
     await wsSrv.close();
 
     assert.ok(
-      (snap.nodes.asr.counters['asr.realtime.pendingDropped'] ?? 0) >= 2,
-      `deve descartar >= 2 frames antigos, veio ${snap.nodes.asr.counters['asr.realtime.pendingDropped']}`,
+      (snap.nodes.asr.counters['asr.transcript.pendingDropped'] ?? 0) >= 2,
+      `deve descartar >= 2 frames antigos, veio ${snap.nodes.asr.counters['asr.transcript.pendingDropped']}`,
     );
     const appends = wsSrv.connections[0]?.received.filter((m) => m.type === 'input_audio_buffer.append') ?? [];
     assert.equal(appends.length, 1, 'apenas o frame recente deve ser enviado no flush');
@@ -611,7 +611,7 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
       create: () => ({ async start() {}, async onInput() {}, async stop() {} }),
     };
 
-    const reg = createRegistry().register(idlePcm).register(asrRealtime).register(probeNode);
+    const reg = createRegistry().register(idlePcm).register(asrTranscript).register(probeNode);
     const flow: FlowSpec = {
       version: 1,
       stopWhenSourcesDone: false,
@@ -619,14 +619,14 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
         { id: 'src', type: 'source.pcm.idle' },
         {
           id: 'asr',
-          type: 'asr.realtime',
+          type: 'asr.transcript',
           params: { url: wsSrv.url, emitInterruptOnSpeech: true, bargeInDebounceMs: 120 },
         },
         { id: 'snk', type: 'sink.probe.ctrl' },
       ],
       edges: [
-        { from: 'src.out', to: 'asr.in', capacity: 16, overflow: 'drop_oldest' },
-        { from: 'asr.out', to: 'snk.in', capacity: 16, overflow: 'block' },
+        { from: 'src.out', to: 'asr.in_wav', capacity: 16, overflow: 'drop_oldest' },
+        { from: 'asr.out_stream', to: 'snk.in', capacity: 16, overflow: 'block' },
       ],
     };
 
@@ -651,7 +651,7 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
     assert.equal(receivedControls.length, 1, 'fala sustentada deve disparar 1 interrupt');
     assert.equal(receivedControls[0].kind, 'interrupt');
     assert.equal(receivedControls[0].reason, 'speech_started');
-    assert.equal(snap.nodes.asr.counters['asr.realtime.interrupts'], 1);
+    assert.equal(snap.nodes.asr.counters['asr.transcript.interrupts'], 1);
   });
 
   test('S7: turn.detector — merge incomplete+complete, timeout maxWaitMs, fast-path `?`, e fallback de rede', async () => {
@@ -939,18 +939,18 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
     const captions: Array<{ text: string; final: boolean; trace?: TraceMeta }> = [];
     const reg = createRegistry()
       .register(pcmOne)
-      .register(asrRealtime)
+      .register(asrTranscript)
       .register(turnDetector)
       .register(llmOmlx)
       .register(decisionLlm)
-      .register(sinkCaptions);
+      .register(outSpeech);
 
     const flow: FlowSpec = {
       version: 1,
       stopWhenSourcesDone: false,
       nodes: [
         { id: 'cap', type: 'source.pcm.one' },
-        { id: 'asr', type: 'asr.realtime', params: { url: wsSrv.url } },
+        { id: 'asr', type: 'asr.transcript', params: { url: wsSrv.url } },
         { id: 'td', type: 'turn.detector', params: { baseUrl: httpSrv.url, maxWaitMs: 500 } },
         { id: 'llm', type: 'llm.omlx', params: { baseUrl: httpSrv.url } },
         {
@@ -958,17 +958,18 @@ describe('ADR-006 Fases 1–5 — streaming nodes', () => {
           type: 'decision.llm',
           params: { baseUrl: httpSrv.url, mode: 'systemone', options: ['auto', 'humano'] },
         },
-        { id: 'snk', type: 'sink.captions', params: { mode: 'callback' } },
+        { id: 'snk', type: 'out.speech', params: {} },
       ],
       edges: [
-        { from: 'cap.out', to: 'asr.in', capacity: 16, overflow: 'drop_oldest' },
-        { from: 'asr.out', to: 'td.in', capacity: 16, overflow: 'block' },
+        { from: 'cap.out', to: 'asr.in_wav', capacity: 16, overflow: 'drop_oldest' },
+        { from: 'asr.out_stream', to: 'td.in', capacity: 16, overflow: 'block' },
         { from: 'td.out', to: 'llm.parcs', capacity: 16, overflow: 'block' },
         { from: 'llm.out', to: 'dec.in', capacity: 16, overflow: 'block' },
-        { from: 'dec.auto', to: 'snk.in', capacity: 16, overflow: 'block' },
+        { from: 'dec.auto', to: 'snk.in_stream', capacity: 16, overflow: 'block' },
       ],
       bindings: {
         snk: {
+          __isAudioMuted: () => true,
           __onCaption: (c: { text: string; final: boolean; trace?: TraceMeta }) => {
             captions.push(c);
           },

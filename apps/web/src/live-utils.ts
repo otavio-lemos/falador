@@ -27,17 +27,20 @@ export interface Stage {
     | 'conector-web'
     | 'conector-crawler'
     | 'conector-mcp'
-    | 'conector-workflow';
+    | 'conector-workflow'
+    | 'asr-mode';
   value: string;
   isDefault?: boolean;
   options?: string[];
   secondaryParam?: string;
-  secondaryKind?: 'language-optional' | 'language-required' | 'transport';
+  secondaryKind?: 'language-optional' | 'language-required' | 'transport' | 'app' | 'mic' | 'chat' | 'asr-model' | 'voice';
   secondaryValue?: string;
   tertiaryParam?: string;
-  tertiaryKind?: 'task-mode';
+  tertiaryKind?: 'task-mode' | 'language-optional' | 'language-required' | 'playback-rate';
   tertiaryValue?: string;
   secondaryLabel?: string;
+  /** Modo do nó asr.transcript (stream/full), quando o stage representa o modelo dele. */
+  mode?: string;
 }
 
 export const DEFAULT_LLM_MODEL = 'LiquidAI--LFM3-1.7B-MLX-4bit';
@@ -60,6 +63,45 @@ const LANG_OPTION_LABELS: Record<string, string> = {
   Hindi: 'Hindi',
   Turkish: 'Turco',
   Vietnamese: 'Vietnamita',
+  Ukrainian: 'Ucraniano',
+  Czech: 'Tcheco',
+  Swedish: 'Sueco',
+  Norwegian: 'Norueguês',
+  Danish: 'Dinamarquês',
+  Finnish: 'Finlandês',
+  Greek: 'Grego',
+  Hebrew: 'Hebraico',
+  Thai: 'Tailandês',
+  Indonesian: 'Indonésio',
+  Malay: 'Malaio',
+  Romanian: 'Romeno',
+  Hungarian: 'Húngaro',
+  Bulgarian: 'Búlgaro',
+  Croatian: 'Croata',
+  Slovak: 'Eslovaco',
+  Slovenian: 'Esloveno',
+  Serbian: 'Sérvio',
+  Catalan: 'Catalão',
+  Galician: 'Galego',
+  Basque: 'Basco',
+  Irish: 'Irlandês',
+  Icelandic: 'Islandês',
+  Estonian: 'Estoniano',
+  Latvian: 'Letão',
+  Lithuanian: 'Lituano',
+  Persian: 'Persa',
+  Urdu: 'Urdu',
+  Bengali: 'Bengali',
+  Tamil: 'Tamil',
+  Telugu: 'Telugu',
+  Marathi: 'Marathi',
+  Gujarati: 'Gujarati',
+  Kannada: 'Kannada',
+  Malayalam: 'Malayalam',
+  Punjabi: 'Punjabi',
+  Swahili: 'Suaíli',
+  Tagalog: 'Tagalog',
+  Afrikaans: 'Africâner',
 };
 
 const AUDIO_LANG_IDS = ['Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Japanese', 'Korean', 'Chinese'];
@@ -67,10 +109,8 @@ const LFM_TEXT_LANG_IDS = [
   'Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Dutch', 'Polish',
   'Russian', 'Chinese', 'Japanese', 'Korean', 'Arabic', 'Hindi', 'Turkish', 'Vietnamese',
 ];
-const GENERAL_LLM_LANG_IDS = [
-  'Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Dutch',
-  'Russian', 'Chinese', 'Japanese', 'Korean', 'Arabic', 'Hindi',
-];
+const TRANSLATE_LANG_IDS = Object.keys(LANG_OPTION_LABELS);
+const GENERAL_LLM_LANG_IDS = TRANSLATE_LANG_IDS;
 
 export function supportedLanguagesForModel(modelId: string, includeDisable = true): { id: string; label: string }[] {
   const s = norm(modelId || '');
@@ -79,11 +119,34 @@ export function supportedLanguagesForModel(modelId: string, includeDisable = tru
     ids = AUDIO_LANG_IDS;
   } else if (/lfm3|lfm2\.?5/i.test(s)) {
     ids = LFM_TEXT_LANG_IDS;
+  } else if (/translategemma|hy-mt|nllb|seamless|madlad|tower/i.test(s)) {
+    ids = TRANSLATE_LANG_IDS;
   } else {
     ids = GENERAL_LLM_LANG_IDS;
   }
   const list = ids.map((id) => ({ id, label: LANG_OPTION_LABELS[id] ?? id }));
   return includeDisable ? [{ id: '', label: '— (desabilitado)' }, ...list] : list;
+}
+
+export function voiceOptionsForModel(modelId: string): { id: string; label: string }[] {
+  if (/kokoro/i.test(modelId || '')) {
+    return [
+      { id: 'pf_dora', label: 'pf_dora (PT-BR F)' },
+      { id: 'pm_alex', label: 'pm_alex (PT-BR M)' },
+      { id: 'pm_santa', label: 'pm_santa (PT-BR M2)' },
+      { id: 'af_heart', label: 'af_heart (EN-US F)' },
+      { id: 'af_bella', label: 'af_bella (EN-US F2)' },
+      { id: 'af_nova', label: 'af_nova (EN-US F3)' },
+      { id: 'am_adam', label: 'am_adam (EN-US M)' },
+      { id: 'am_michael', label: 'am_michael (EN-US M2)' },
+      { id: 'female', label: 'Female' },
+      { id: 'male', label: 'Male' },
+    ];
+  }
+  return [
+    { id: 'female', label: 'Female' },
+    { id: 'male', label: 'Male' },
+  ];
 }
 
 function normalizeOptionalLang(raw: unknown): string {
@@ -152,7 +215,7 @@ export function deriveStages(flow: Flow): Stage[] {
   for (const n of flow.nodes) {
     if (n.enabled === false) continue;
     const p = n.params as Record<string, unknown>;
-    if (n.type === 'capture.ffmpeg') {
+    if (n.type === 'capture') {
       const backend = String(p.backend ?? 'chat');
       const mode: 'apps' | 'mic' | 'chat' =
         backend === 'chat' || p.muted === true
@@ -170,30 +233,38 @@ export function deriveStages(flow: Flow): Stage[] {
         kind: 'app',
         value: mode,
         isDefault: p.isDefault === true,
+        // segundo dropdown: qual app (Apps) ou qual entrada (Mic); chat não tem origem
+        ...(mode === 'chat'
+          ? {}
+          : {
+              secondaryParam: 'input',
+              secondaryKind: mode === 'mic' ? 'mic' : 'app',
+              secondaryValue: String(p.input ?? ''),
+            }),
       });
-    } else if (n.type === 'sink.captions') {
-      const isSpeak = p.outputMode === 'speak' && p.model !== '-' && p.model !== '—';
-      const resolvedModel = !isSpeak
-        ? '-'
-        : typeof p.model === 'string' && p.model.trim() !== '' && p.model !== '-' && p.model !== '—'
+    } else if (n.type === 'out.speech') {
+      const resolvedModel =
+        typeof p.model === 'string' && p.model.trim() !== '' && p.model !== '-' && p.model !== '—'
           ? p.model
           : String(p.ttsUrl ?? '').includes(':8092')
             ? 'LFM3-Omni-2B-MLX-8bit'
             : 'LiquidAI--LFM3-Audio-2B-MLX-8bit';
       out.push({
-        key: `output-${n.id}-model`,
-        label: 'Output',
+        key: `speech-${n.id}`,
+        label: 'Speech',
         accent: accentOf(n.type),
         nodeId: n.id,
         nodeType: n.type,
         param: 'model',
         kind: 'model-tts',
         value: resolvedModel,
-        isDefault: p.isDefault === true,
-        secondaryParam: 'language',
-        secondaryKind: 'language-required',
-        secondaryValue: String(p.language ?? 'Portuguese'),
-        secondaryLabel: 'Idioma',
+        secondaryParam: 'voice',
+        secondaryKind: 'voice',
+        secondaryValue: String(p.voice ?? 'female'),
+        secondaryLabel: 'Voz',
+        tertiaryParam: 'playbackRate',
+        tertiaryKind: 'playback-rate',
+        tertiaryValue: String(p.playbackRate ?? 1.25),
       });
     } else if (n.type === 'sink.playback') {
       out.push({
@@ -206,16 +277,20 @@ export function deriveStages(flow: Flow): Stage[] {
         kind: 'static',
         value: 'Playback',
       });
-    } else if (n.type === 'asr.realtime') {
+    } else if (n.type === 'asr.transcript') {
       out.push({
         key: `asr-${n.id}`,
         label: 'Transcription',
         accent: accentOf(n.type),
         nodeId: n.id,
         nodeType: n.type,
-        param: 'model',
-        kind: 'model-asr',
-        value: String(p.model ?? ''),
+        param: 'mode',
+        kind: 'asr-mode',
+        value: String(p.mode ?? 'stream'),
+        secondaryParam: 'model',
+        secondaryKind: 'asr-model',
+        secondaryLabel: 'Modelo',
+        secondaryValue: String(p.model ?? ''),
       });
     } else if (n.type === 'asr.realtime.translate') {
       out.push({
@@ -234,7 +309,7 @@ export function deriveStages(flow: Flow): Stage[] {
           : (p.instruction ? 'Portuguese' : ''),
         secondaryLabel: 'Idioma',
       });
-    } else if (n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash') {
+    } else if (n.type === 'translate.llm') {
       out.push({
         key: `translate-${n.id}`,
         label: 'Translate',
@@ -243,11 +318,16 @@ export function deriveStages(flow: Flow): Stage[] {
         nodeType: n.type,
         param: 'model',
         kind: 'model-translate',
-        value: p.model !== undefined ? String(p.model) : DEFAULT_LLM_MODEL,
-        secondaryParam: 'targetLanguage',
+        value: p.model !== undefined ? String(p.model) : 'Hy-MT2-1.8B-8bit',
+        secondaryParam: 'sourceLanguage',
         secondaryKind: 'language-optional',
-        secondaryValue: normalizeOptionalLang(p.targetLanguage),
-        secondaryLabel: 'Idioma',
+        secondaryValue: normalizeOptionalLang(p.sourceLanguage),
+        secondaryLabel: 'Lang in',
+        tertiaryParam: 'targetLanguage',
+        tertiaryKind: 'language-required',
+        tertiaryValue: p.targetLanguage && String(p.targetLanguage).trim() && String(p.targetLanguage).trim() !== '-' && String(p.targetLanguage).trim() !== '—'
+          ? String(p.targetLanguage).trim()
+          : 'Portuguese',
       });
     } else if (n.type === 'llm.omlx') {
       if (p.targetLanguage !== undefined) {
@@ -573,7 +653,7 @@ export function inferOutputLanguage(flow: Flow, outputNodeId: string): string {
     seen.add(id);
     const n = byId.get(id);
     if (!n) continue;
-    if ((n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'llm.omlx' || n.type === 'asr.realtime.translate') && typeof n.params?.targetLanguage === 'string') {
+    if ((n.type === 'translate.llm' || n.type === 'llm.omlx' || n.type === 'asr.realtime.translate') && typeof n.params?.targetLanguage === 'string') {
       const lang = n.params.targetLanguage.trim();
       if (lang && lang !== '-' && lang !== '—') return lang;
     }
@@ -588,7 +668,7 @@ export function inferOutputLanguage(flow: Flow, outputNodeId: string): string {
 // os demais = sugestão do assistente (o que o dono lê pra falar).
 export function classifySinks(flow: Flow): { transcription: Set<string>; suggestion: Set<string> } {
   const asrIds = new Set(flow.nodes.filter((n) => n.type.startsWith('asr')).map((n) => n.id));
-  const translateIds = new Set(flow.nodes.filter((n) => n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash').map((n) => n.id));
+  const translateIds = new Set(flow.nodes.filter((n) => n.type === 'translate.llm').map((n) => n.id));
   const directParent = new Map<string, string>();
   for (const e of flow.edges) {
     const toId = e.to.split('.')[0];
@@ -597,10 +677,9 @@ export function classifySinks(flow: Flow): { transcription: Set<string>; suggest
   const transcription = new Set<string>();
   const suggestion = new Set<string>();
   for (const n of flow.nodes) {
-    if (n.type !== 'sink.captions') continue;
+    if (n.type !== 'out.speech') continue;
     const src = directParent.get(n.id) ?? '';
-    const srcParent = directParent.get(src) ?? '';
-    if (asrIds.has(src) || (translateIds.has(src) && asrIds.has(srcParent))) {
+    if (asrIds.has(src)) {
       transcription.add(n.id);
     } else {
       suggestion.add(n.id);
@@ -673,60 +752,62 @@ export function isDecisionModel(id: string, modelType?: string): boolean {
 }
 
 // Modelo de CHAT / TEXTO / MoE / VLM (chat/completions). Exclui áudio/ASR/TTS/STS/decisão/VAD/embedding/reranker.
+export function isTranslationModel(id: string, translationList?: string[]): boolean {
+  if (!id) return false;
+  if (Array.isArray(translationList) && translationList.length > 0) {
+    const norm = (s: string) => s.split('/').pop()?.split('--').pop()?.toLowerCase() ?? s.toLowerCase();
+    const target = norm(id);
+    if (translationList.some((t) => t === id || norm(t) === target)) return true;
+  }
+  return /translategemma|hy-mt|nllb|seamless|madlad|tower/i.test(id);
+}
+
 export function isTextModel(id: string, modelType?: string): boolean {
   if (modelType && modelType !== 'llm' && modelType !== 'vlm') return false;
   if (isVadModel(id)) return false;
   return !isAsrModel(id, modelType) && !isTtsModel(id, modelType) && !isStsModel(id, modelType) && !isDecisionModel(id, modelType);
 }
 
-// Remove/substitui modelo de LLM inválido (não-texto ou inexistente no /v1/models do omlx)
-// antes de iniciar o run — garante que o payload enviado ao /api/run usa exatamente o ID do /v1/models.
+// Mantém exatamente os modelos e configurações selecionados na tela (sem fallback silencioso),
+// normalizando apenas o formato de ID quando o mesmo modelo já existe no /v1/models do omlx
+// e sincronizando a URL padrão do Speech Translation (:8091 Audio vs :8092 Omni).
 export function sanitizeFlow(
   flow: Flow,
   models?: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] },
 ): Flow {
   const omlxList = models?.omlx ?? [];
-  const typeById = new Map<string, string>((models?.details ?? []).map((d) => [d.id, d.model_type]));
-  const chatModels = omlxList.filter((m) => isTextModel(m, typeById.get(m)));
-  const decisionModels = omlxList.filter((m) => isDecisionModel(m, typeById.get(m)));
-  const resolveId = (val: unknown, allowed: string[], fallback?: string): string | undefined => {
-    if (typeof val !== 'string' || !val) return fallback;
-    if (allowed.length === 0) return isTextModel(val) ? val : fallback;
-    if (allowed.includes(val)) return val;
+  const resolveExactId = (val: unknown): string | undefined => {
+    if (typeof val !== 'string' || !val) return undefined;
+    if (omlxList.length === 0 || omlxList.includes(val)) return val;
     const shortVal = shortModel(val);
-    const match = allowed.find((m) => {
-      return (
-        shortModel(m) === shortVal ||
-        m.endsWith(`--${val}`) ||
-        m.endsWith(`/${val}`) ||
-        val.endsWith(`--${m}`) ||
-        val.endsWith(`/${m}`)
-      );
-    });
-    return match ?? fallback;
+    const match = omlxList.find((m) => (
+      shortModel(m) === shortVal ||
+      m.endsWith(`--${val}`) ||
+      m.endsWith(`/${val}`) ||
+      val.endsWith(`--${m}`) ||
+      val.endsWith(`/${m}`)
+    ));
+    return match ?? val;
   };
   return {
     ...flow,
     nodes: flow.nodes.map((n) => {
-      if (n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'goal.validator') {
-        const cur = typeof n.params.model === 'string' ? n.params.model : undefined;
-        if (chatModels.length > 0) {
-          const resolved = resolveId(cur, chatModels, chatModels[0]);
-          if (resolved && resolved !== cur) {
+      if (
+        n.type === 'translate.llm' ||
+        n.type === 'llm.omlx' ||
+        n.type === 'agent.tools' ||
+        n.type === 'goal.validator' ||
+        n.type === 'decision.llm' ||
+        n.type === 'turn.detector'
+      ) {
+        const cur = typeof n.params.model === 'string' ? n.params.model.trim() : '';
+        if (cur) {
+          const resolved = resolveExactId(cur);
+          if (resolved && resolved !== n.params.model) {
             return { ...n, params: { ...n.params, model: resolved } };
           }
-        } else if (cur && !isTextModel(cur)) {
-          const { model: _bad, ...rest } = n.params;
-          return { ...n, params: rest };
         }
-      }
-      if ((n.type === 'decision.llm' || n.type === 'turn.detector') && decisionModels.length > 0) {
-        const cur = typeof n.params.model === 'string' ? n.params.model : undefined;
-        const allowed = n.type === 'decision.llm' ? [...decisionModels, ...chatModels] : decisionModels;
-        const resolved = resolveId(cur, allowed, decisionModels[0]);
-        if (resolved && resolved !== cur) {
-          return { ...n, params: { ...n.params, model: resolved } };
-        }
+        return n;
       }
       // Sincroniza URL do Speech Translation com o modelo: Omni → :8092, Audio → :8091.
       // Só mexe em URL padrão (ausente ou :8091/:8092); endpoint customizado fica intacto.

@@ -3,8 +3,8 @@ import { test, expect } from '@playwright/test';
 const MOCK_MODELS = {
   omlx: ['LFM3-Omni-2B-MLX-8bit', 'LiquidAI--LFM3-1.7B-MLX-4bit', 'd1-2B-MLX-4bit'],
   cache: [
-    'LiquidAI--LFM3-Audio-2B-MLX-8bit',
-    'mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit',
+    'LiquidAI/LFM3-Audio-2B-MLX-8bit',
+    'mlx-community/Kokoro-82M-bf16',
     'silero-vad',
   ],
   details: [
@@ -13,7 +13,7 @@ const MOCK_MODELS = {
   ],
 };
 
-test('Mutar esta janela fica habilitado e funcional mesmo em workflow sem Output (tradutor-omni)', async ({ page }) => {
+test('Mutar esta janela fica habilitado e funcional mesmo em workflow sem Speech (transcript)', async ({ page }) => {
   const muteCalls: boolean[] = [];
   let runMutedPayload: boolean | undefined;
 
@@ -34,11 +34,9 @@ test('Mutar esta janela fica habilitado e funcional mesmo em workflow sem Output
 
   await page.goto('/');
   await page.getByRole('combobox', { name: 'Workflow', exact: true }).click();
-  await page.getByRole('option', { name: 'tradutor-omni', exact: true }).click();
+  await page.getByRole('option', { name: 'transcript', exact: true }).click();
 
-  // Confirma que tradutor-omni tem Speech Translation em MLX-AUDIO:8091 e Output em MLX-AUDIO:8091 (speak default)
-  await expect(page.locator('.stage-dd').filter({ hasText: 'Speech Translation' }).locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
-  await expect(page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
+  // workflow sem Speech: mute segue sempre ativo (não é o toggle write/speak antigo)
   const muteBtn = page.getByRole('button', { name: 'Mutar esta janela' });
   await expect(muteBtn).toBeVisible();
   await expect(muteBtn).toBeEnabled();
@@ -59,75 +57,41 @@ test('Mutar esta janela fica habilitado e funcional mesmo em workflow sem Output
   await expect.poll(() => page.evaluate(() => localStorage.getItem('falador.windowMuted'))).toBe('0');
 });
 
-test('Runner (tradutor): etapa Output exibe Modelo + Idioma e alterna portas NODE.JS:8787 → MLX-AUDIO:8091 → MLX-VLM:8092', async ({ page }) => {
+test('Runner: etapa Speech expõe modelo + voz + velocidade (3 controles)', async ({ page }) => {
   await page.route('**/api/models**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(MOCK_MODELS),
-    }),
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_MODELS) }),
   );
 
   await page.goto('/');
   await page.getByRole('combobox', { name: 'Workflow', exact: true }).click();
-  await page.getByRole('option', { name: 'tradutor', exact: true }).click();
+  await page.getByRole('option', { name: 'transcript-translate-speech', exact: true }).click();
+  await page.getByRole('button', { name: 'Runner' }).click();
 
-  const outputStage = page.locator('.stage-dd').filter({ has: page.locator('.stage-dd-label', { hasText: 'Output' }) }).first();
-  await expect(outputStage).toBeVisible();
-  await expect(outputStage).toHaveClass(/stage-dd--triple/);
-  await expect(outputStage.getByRole('combobox')).toHaveCount(3);
+  const speechStage = page.locator('.stage-dd').filter({ hasText: 'Speech' }).first();
+  await expect(speechStage).toBeVisible();
+  await expect(speechStage.locator('.stage-dd-solution')).toHaveText('MLX-AUDIO:8091');
 
-  const modelCombo = outputStage.getByRole('combobox').nth(1);
-  const langCombo = outputStage.getByRole('combobox').nth(2);
-  const portLabel = outputStage.locator('.stage-dd-solution');
+  // 3 controles: modelo (nth 1), voz (nth 2), velocidade (nth 3)
+  const combos = speechStage.getByRole('combobox');
+  await expect(combos).toHaveCount(4);
+  await expect(combos.nth(1)).toContainText('Kokoro');
+  await expect(combos.nth(2)).toContainText(/male/i);
+  await expect(combos.nth(3)).toContainText(/1[.,]25/);
 
-  // Inicialmente em modo speak: modelo selecionado e porta MLX-AUDIO:8091
-  await expect(portLabel).toHaveText('MLX-AUDIO:8091');
-  await expect(modelCombo).not.toContainText('— (só escrever)');
-  await expect(langCombo).not.toBeDisabled();
-  await expect(langCombo).toContainText('Português');
-
-  // Dropdown lista somente modelos reais de voz/TTS (exclui STT puro como Voxtral-Realtime, LLMs, d1 e silero-vad)
-  await modelCombo.click();
-  const optionsText = await outputStage.getByRole('option').allInnerTexts();
-  expect(optionsText).toEqual([
-    '— (só escrever)',
-    'LFM3-Omni-2B-MLX-8bit',
-    'LiquidAI/LFM3-Audio-2B-MLX-8bit',
-  ]);
-
-  // Selecionar LFM3-Audio → MLX-AUDIO:8091 + Idioma habilitado
-  await outputStage.getByRole('option', { name: 'LiquidAI/LFM3-Audio-2B-MLX-8bit', exact: true }).click();
-  await expect(portLabel).toHaveText('MLX-AUDIO:8091');
-  await expect(langCombo).toBeEnabled();
-  await expect(langCombo).toContainText('Português');
-
-  await langCombo.click();
-  await outputStage.getByRole('option', { name: 'Inglês', exact: true }).click();
-  await expect(langCombo).toContainText('Inglês');
-  await modelCombo.click();
-  await outputStage.getByRole('option', { name: 'LFM3-Omni-2B-MLX-8bit', exact: true }).click();
-  await expect(portLabel).toHaveText('MLX-VLM:8092');
-
-  // Voltar para "— (só escrever)" → NODE.JS:8787
-  await modelCombo.click();
-  await outputStage.getByRole('option', { name: '— (só escrever)', exact: true }).click();
-  await expect(portLabel).toHaveText('NODE.JS:8787');
-  await expect(langCombo).toBeDisabled();
+  // troca de voz atualiza o controle
+  await combos.nth(2).click();
+  await page.getByRole('option', { name: /emale/i }).click();
+  await expect(combos.nth(2)).toContainText(/female/i);
 });
 
-test('Builder (tradutor): canvas entra centralizado e Output (sink.captions) mostra todos os 15 parâmetros com rótulos visíveis', async ({ page }) => {
+test('Builder: canvas entra centralizado e Speech (out.speech) mostra os parâmetros com rótulos visíveis', async ({ page }) => {
   await page.route('**/api/models**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(MOCK_MODELS),
-    }),
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_MODELS) }),
   );
 
   await page.goto('/');
   await page.getByRole('combobox', { name: 'Workflow', exact: true }).click();
-  await page.getByRole('option', { name: 'tradutor', exact: true }).click();
+  await page.getByRole('option', { name: 'transcript-translate-speech', exact: true }).click();
   await page.getByRole('button', { name: 'Builder' }).click();
 
   const wrap = page.locator('.canvas-wrap');
@@ -135,7 +99,7 @@ test('Builder (tradutor): canvas entra centralizado e Output (sink.captions) mos
   const rfNodes = page.locator('.react-flow__node');
   await expect(rfNodes.first()).toBeVisible();
 
-  // Aguarda fitView estabilizar e verifica que todos os nós estão dentro e centralizados na área do canvas
+  // fitView estabilizado: todos os nós dentro e centralizados na área do canvas
   await expect.poll(async () => {
     const wrapBox = await wrap.boundingBox();
     const count = await rfNodes.count();
@@ -163,29 +127,12 @@ test('Builder (tradutor): canvas entra centralizado e Output (sink.captions) mos
     return allInside && centeredHorizontally;
   }).toBe(true);
 
-  // Clicar no nó Output (sink.captions) exibe TODOS os 15 parâmetros com rótulos visíveis
-  await page.locator('.react-flow__node').filter({ hasText: 'sink.captions' }).first().click();
-  const dialog = page.getByRole('dialog', { name: 'Propriedades de sink.captions' });
+  // Clicar no nó Speech (out.speech) exibe os parâmetros com rótulos visíveis
+  await page.locator('.react-flow__node').filter({ hasText: 'out.speech' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Propriedades de out.speech' });
   await expect(dialog).toBeVisible();
 
-  const expectedParams = [
-    'model',
-    'outputMode',
-    'isDefault',
-    'language',
-    'voice',
-    'ttsUrl',
-    'sampleRateHz',
-    'timeoutMs',
-    'maxTextChars',
-    'player',
-    'playbackRate',
-    'maxQueue',
-    'mode',
-    'showParcials',
-    'outputFile',
-  ];
-
+  const expectedParams = ['model', 'voice', 'playbackRate'];
   for (const paramName of expectedParams) {
     const visibleLabel = dialog
       .locator('.cds--label, .cds--toggle__label-text')

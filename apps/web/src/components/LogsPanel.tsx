@@ -6,7 +6,7 @@ import { Button, Dropdown, MultiSelect, Tab, TabList, TabPanel, TabPanels, Tabs,
 import { ChevronDown, ChevronUp, Close, Launch, TrashCan } from '@carbon/icons-react';
 import type { AuditEvent, Thought, Execution, Gate } from '../useRunner';
 import { clearLogs, fetchLogs, fetchServiceStatus, type ServiceStatusMap } from '../api';
-import { accentOf, serviceColor, serviceOfNode, shortNodeName } from '../data';
+import { accentOf, serviceColor, serviceOfNode, shortNodeName, SHORT_NAMES, runtimePortOfNode } from '../data';
 import { AuditPanel } from '../components/AuditPanel';
 import { TerminalPanel } from './TerminalPanel';
 import type { PopoutPanel } from '../popout';
@@ -118,6 +118,8 @@ interface LogsPanelProps {
   thoughtsOn?: boolean;
   thoughts?: Thought[];
   onToggleThoughts?: (next: boolean) => void;
+  enabledNodes?: Set<string>;
+  onToggleNode?: (nodeId: string) => void;
   resetSignal?: number;
   hasAgent?: boolean;
   onOpenConsole?: () => void;
@@ -145,6 +147,8 @@ export function LogsPanel({
   thoughtsOn = false,
   thoughts = [],
   onToggleThoughts,
+  enabledNodes,
+  onToggleNode,
   resetSignal = 0,
   hasAgent = false,
   onOpenConsole,
@@ -179,6 +183,17 @@ export function LogsPanel({
   const [logsExpanded, setLogsExpanded] = useState(false);
   const logsExpandedRef = useRef(logsExpanded);
   logsExpandedRef.current = logsExpanded;
+  const [showExibir, setShowExibir] = useState(false);
+  const exibirRef = useRef<HTMLDivElement>(null);
+  // fecha dropdown ao clicar fora
+  useEffect(() => {
+    if (!showExibir) return;
+    const handler = (e: MouseEvent) => {
+      if (exibirRef.current && !exibirRef.current.contains(e.target as Node)) setShowExibir(false);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showExibir]);
   const changeView = (index: number) => {
     const next: 0 | 1 | 2 = index === 2 ? 2 : index === 1 ? 1 : 0;
     setView(next);
@@ -561,6 +576,46 @@ export function LogsPanel({
                         <pre>{t.text}</pre>
                       </details>
                     ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!forceService && onToggleNode && flowNodes && flowNodes.filter(n => n.enabled !== false).length > 0 && (
+          <div className="thoughts-wrap" ref={exibirRef} style={{ position: 'relative' }}>
+            <Button
+              kind={showExibir ? 'primary' : 'tertiary'}
+              size="sm"
+              onClick={() => setShowExibir((v) => !v)}
+              aria-pressed={showExibir}
+              aria-expanded={showExibir}
+            >
+              Exibir
+            </Button>
+            {showExibir && (
+              <div className="thoughts-menu" role="region" aria-label="Exibir nós" style={{ minWidth: 220 }}>
+                <div className="thoughts-menu-head">Nós visíveis</div>
+                {flowNodes.filter(n => n.enabled !== false).map((n) => {
+                  const color = accentOf(n.type);
+                  const port = runtimePortOfNode(n.type, n.params);
+                  const shortName = (SHORT_NAMES as Record<string, string>)[n.type] ?? n.type;
+                  const label = `${shortName} · ${port}`;
+                  const checked = !enabledNodes || enabledNodes.size === 0 || enabledNodes.has(n.id);
+                  return (
+                    <label key={n.id} className="exibir-node-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', cursor: 'pointer', userSelect: 'none' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => onToggleNode(n.id)}
+                        style={{ accentColor: color }}
+                      />
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ width: 10, height: 10, borderRadius: 2, background: color, flexShrink: 0 }} />
+                        <span style={{ fontSize: 13 }}>{n.id}</span>
+                        <span style={{ fontSize: 11, color: '#94a3b8' }}>{label}</span>
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             )}
           </div>

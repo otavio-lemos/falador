@@ -17,11 +17,11 @@ import {
 import {
   llmOmlx,
   ttsSts,
-  sinkCaptions,
+  outSpeech,
   sinkPlayback,
-  asrRealtime,
+  asrTranscript,
   asrLfm3,
-  captureFfmpeg,
+  captureInput,
   registerFaladorNodes,
   VOXTRAL_SNAPSHOT,
   postJsonBytes,
@@ -288,12 +288,12 @@ describe('falador-nodes — integração ao vivo (gate por porta)', () => {
       version: 1,
       nodes: [
         { id: 'pcmsrc', type: 'produtor.pcm' },
-        { id: 'asr', type: 'asr.realtime', params: { model: VOXTRAL_SNAPSHOT, serverVad: true, inputRate: 16000 } },
+        { id: 'asr', type: 'asr.transcript', params: { model: VOXTRAL_SNAPSHOT, serverVad: true, inputRate: 16000 } },
         { id: 'snk', type: 'sink.collect' },
       ],
       edges: [
-        { from: 'pcmsrc.out', to: 'asr.in', capacity: 128, overflow: 'block' },
-        { from: 'asr.out', to: 'snk.parcs', capacity: 128, overflow: 'drop_oldest' },
+        { from: 'pcmsrc.out', to: 'asr.in_wav', capacity: 128, overflow: 'block' },
+        { from: 'asr.out_stream', to: 'snk.parcs', capacity: 128, overflow: 'drop_oldest' },
       ],
       bindings: { snk: { __collect: collected } },
     };
@@ -316,12 +316,12 @@ describe('falador-nodes — integração ao vivo (gate por porta)', () => {
 
 test('N5: catálogo de nós reais registrado', () => {
   const r = reg();
-  for (const t of ['llm.omlx', 'tts.sts', 'asr.realtime', 'asr.realtime.translate', 'capture.ffmpeg', 'sink.captions', 'sink.playback']) {
+  for (const t of ['llm.omlx', 'tts.sts', 'asr.transcript', 'asr.realtime.translate', 'capture', 'out.speech', 'sink.playback']) {
     assert.ok(r.has(t), `tipo ${t} registrado`);
   }
 });
 
-// N7 — capture.ffmpeg com MIC REAL (gate: FALADOR_MIC_TEST=1 — grava 2 s do mic default).
+// N7 — capture com MIC REAL (gate: FALADOR_MIC_TEST=1 — grava 2 s do mic default).
 // Rodar: FALADOR_MIC_TEST=1 npm test
 const N7_UP = process.env.FALADOR_MIC_TEST === '1' && existsSync('/opt/homebrew/bin/ffmpeg');
 
@@ -422,7 +422,7 @@ test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do en
   const frameMs = 100;
   const frameBytes = Math.round((sampleRate * frameMs) / 1000) * 2;
   const collected = { received: [] as Array<{ payload: unknown }> };
-  // produtor: pega 1 WAV EN real do sidecar e emite frames s16le de 100 ms (como capture.ffmpeg)
+  // produtor: pega 1 WAV EN real do sidecar e emite frames s16le de 100 ms (como capture)
   const produtor: NodeTypeDef = {
     type: 'produtor.en',
     paramNames: [],
@@ -457,7 +457,7 @@ test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do en
       { id: 'snk', type: 'sink.collect' },
     ],
     edges: [
-      { from: 'voz.out', to: 'asr3.in', capacity: 128, overflow: 'block' },
+      { from: 'voz.out', to: 'asr3.in_wav', capacity: 128, overflow: 'block' },
       { from: 'asr3.out', to: 'snk.parcs', capacity: 8, overflow: 'drop_oldest' },
     ],
     bindings: { snk: { __collect: collected } },
@@ -482,7 +482,7 @@ test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do en
   );
 });
 
-test('N7: capture.ffmpeg backend sounddevice — mic real produz frames pcm16k contínuos', { skip: !N7_UP }, async () => {
+test('N7: capture backend sounddevice — mic real produz frames pcm16k contínuos', { skip: !N7_UP }, async () => {
   const collected = { received: [] as Array<{ payload: unknown }> };
   const counter: NodeTypeDef = {
     type: 'contador.pcm',
@@ -498,10 +498,10 @@ test('N7: capture.ffmpeg backend sounddevice — mic real produz frames pcm16k c
       async stop() {},
     }),
   };
-  const registry = createRegistry().register(captureFfmpeg).register(counter);
+  const registry = createRegistry().register(captureInput).register(counter);
   const flow: FlowSpec = {
     version: 1,
-    nodes: [{ id: 'mic', type: 'capture.ffmpeg', params: { input: 'Microfone', backend: 'sounddevice', chunkMs: 80 } }, { id: 'cnt', type: 'contador.pcm' }],
+    nodes: [{ id: 'mic', type: 'capture', params: { input: 'Microfone', backend: 'sounddevice', chunkMs: 80 } }, { id: 'cnt', type: 'contador.pcm' }],
     edges: [{ from: 'mic.out', to: 'cnt.in', capacity: 256, overflow: 'drop_oldest' }],
   };
   const rg = await runGraph(flow, registry, { stopWhenSourcesDone: false });
@@ -520,10 +520,10 @@ test('N7: capture.ffmpeg backend sounddevice — mic real produz frames pcm16k c
     for (let i = 0; i + 1 < b.byteLength; i += 2) energy += Math.abs(dv.getInt16(i, true));
   }
   console.log(`[N7] chunks=${sizes.length} energia_média=${(energy / Math.max(1, sizes.length) / 2560).toFixed(2)} (0 = silêncio no device)`);
-  void asrRealtime; void sinkCaptions; void sinkPlayback;
+  void asrTranscript; void outSpeech; void sinkPlayback;
 });
 
-void asrRealtime; void captureFfmpeg; void sinkCaptions; void sinkPlayback; // usados nos próximos passos (TUI/fluxo completo)
+void asrTranscript; void captureInput; void outSpeech; void sinkPlayback; // usados nos próximos passos (TUI/fluxo completo)
 
 // N11 — decision.llm mode='systemone' AO VIVO: d1-2B-MLX-4bit servido pelo omlx :8080
 // (/v1/systemone). VERIFICADO 2026-11-19: warm ~40 ms, probabilidade calibrada por opção.

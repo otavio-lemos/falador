@@ -127,6 +127,8 @@ export interface PortDecl {
   type: PortType;
   /** Marca a declaração da porta (uso futuro em UI). */
   required?: boolean;
+  /** Permite múltiplas edges de entrada na mesma porta (fan-in). */
+  multi?: boolean;
 }
 
 export interface NodeTypeDef {
@@ -240,7 +242,7 @@ export interface NodeMetrics {
   errors: number;
   procMsP50: number | null;
   procMsP95: number | null;
-  /** Contadores nomeados pelo nó (ctx.metrics.counter) — ex.: capture.ffmpeg.chunks. */
+  /** Contadores nomeados pelo nó (ctx.metrics.counter) — ex.: capture.chunks. */
   counters: Record<string, number>;
   /** Timers nomeados pelo nó (ctx.metrics.timer) — ex.: llm.omlx.ttftMs. */
   timers: Record<string, TimerStat>;

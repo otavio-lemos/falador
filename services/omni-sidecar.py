@@ -15,7 +15,7 @@ import base64
 import io
 import json
 import os
-import re
+import sys
 import tempfile
 import threading
 import time
@@ -24,65 +24,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from sidecar_common import (
+    FRAMES_PER_CHUNK,
+    TOOL_CALL_RE,
+    instruction_to_system_prompt as _instruction_to_system_prompt,
+    is_silent_wav as _is_silent_wav,
+    normalize_tts_language as _raw_normalize_tts_language,
+    to_pcm16 as _to_pcm16,
+)
+
 MODEL = None
 PROCESSOR = None
 MODEL_PATH = None
 LOCK = threading.Lock()  # MLX não é thread-safe entre generates
-FRAMES_PER_CHUNK = 4  # 4 frames de 80 ms = 320 ms de áudio por decode
-SILENCE_RMS_FLOOR = 1.5e-4
-SILENCE_PEAK_FLOOR = 2.0e-3
-TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
 
 
 def _normalize_tts_language(language: str) -> str:
-    """Cartão oficial LFM3-Omni-2B: para inglês em TTS, usar American/British English."""
-    s = (language or "Portuguese").strip()
-    if s.lower() == "english":
-        return "American English"
-    return s
-
-
-def _instruction_to_system_prompt(instruction: str) -> str:
-    """Converte a instrução do nó para o system prompt oficial do cartão LFM3-Omni-2B."""
-    s = instruction.strip()
-    low = s.lower()
-    if low.startswith("perform asr") or "verbatim in its original language" in low:
-        return "Perform ASR. Respond in text."
-    for prefix in (
-        "Transcribe the audio and translate it to ",
-        "Translate the spoken audio directly into ",
-        "Translate the following speech into ",
-    ):
-        if s.startswith(prefix):
-            rest = s[len(prefix):]
-            lang = rest.split(" in text form")[0].split(".")[0].strip()
-            if lang:
-                return f"Translate the following speech into {lang} in text form. Respond in text."
-    if "respond in text" not in low:
-        return f"{s.rstrip('.')}." + " Respond in text."
-    return s
-
-
-def _is_silent_wav(wav_bytes: bytes) -> bool:
-    """Evita alucinações ('Nada.', 'Thank you.', <tool_call>) em janelas mudas do SCK."""
-    try:
-        with wave.open(io.BytesIO(wav_bytes), "rb") as r:
-            if r.getsampwidth() != 2 or r.getnframes() == 0:
-                return r.getnframes() == 0
-            pcm = np.frombuffer(r.readframes(r.getnframes()), dtype=np.int16)
-        if pcm.size == 0:
-            return True
-        f = pcm.astype(np.float32) / 32768.0
-        rms = float(np.sqrt(np.mean(f * f)))
-        peak = float(np.max(np.abs(f)))
-        return rms < SILENCE_RMS_FLOOR and peak < SILENCE_PEAK_FLOOR
-    except Exception:
-        return False
-
-
-def _to_pcm16(wav):
-    x = np.clip(np.asarray(wav, dtype=np.float32).squeeze(), -1.0, 1.0)
-    return (x * 32767.0).astype(np.int16).tobytes()
+    return _raw_normalize_tts_language(language, default="Portuguese")
 
 
 def _pcm16_chunks(text, language, voice):
@@ -91,6 +53,7 @@ def _pcm16_chunks(text, language, voice):
     from mlx_vlm.prompt_utils import apply_chat_template
     from mlx_vlm.utils import prepare_inputs
 
+    mx.random.seed(42 if str(voice).lower() == "female" else 1337)
     tts_lang = _normalize_tts_language(language)
     messages = [
         {"role": "system", "content": f"Perform TTS in {tts_lang} using a {voice} voice."},

@@ -23,7 +23,8 @@ Endpoints:
 """
 import argparse
 import io
-import re
+import os
+import sys
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -32,57 +33,101 @@ import time
 
 import numpy as np
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from sidecar_common import (
+    FRAMES_PER_CHUNK,
+    SILENCE_PEAK_FLOOR,
+    SILENCE_RMS_FLOOR,
+    TOOL_CALL_RE,
+    instruction_to_system_prompt as _instruction_to_system_prompt,
+    normalize_tts_language as _normalize_tts_language,
+    to_pcm16 as _to_pcm16,
+)
+
 MODEL = None
 MODEL_PATH = None
+BACKEND = "lfm3"
 LOCK = threading.Lock()  # MLX não é thread-safe entre generates
-FRAMES_PER_CHUNK = 4  # 4 frames de 80 ms = 320 ms de áudio por decode
-SILENCE_RMS_FLOOR = 1.5e-4
-SILENCE_PEAK_FLOOR = 2.0e-3
-TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
 
 
-def _normalize_tts_language(language: str) -> str:
-    """Cartão oficial LFM3-Audio-2B: para inglês em TTS, usar American/British English."""
-    s = (language or "English").strip()
-    if s.lower() == "english":
-        return "American English"
-    return s
+def _detect_backend(model_path: str) -> str:
+    """Detecta se o snapshot é LFM3-Audio (sts) ou modelo mlx_audio.tts (ex.: Kokoro)."""
+    from pathlib import Path
+
+    cfg_path = Path(model_path) / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            mt = str(cfg.get("model_type") or "").lower()
+            if "lfm" in mt:
+                return "lfm3"
+            if mt:
+                return "tts"
+        except Exception:
+            pass
+    if "lfm" in model_path.lower() and "audio" in model_path.lower():
+        return "lfm3"
+    return "tts"
 
 
-def _instruction_to_system_prompt(instruction: str) -> str:
-    """Converte a instrução do nó para o system prompt oficial do cartão LFM3-Audio-2B."""
-    s = instruction.strip()
-    low = s.lower()
-    if low.startswith("perform asr") or "verbatim in its original language" in low:
-        return "Perform ASR. Respond in text."
-    for prefix in (
-        "Transcribe the audio and translate it to ",
-        "Translate the spoken audio directly into ",
-        "Translate the following speech into ",
-    ):
-        if s.startswith(prefix):
-            rest = s[len(prefix):]
-            lang = rest.split(" in text form")[0].split(".")[0].strip()
-            if lang:
-                return f"Translate the following speech into {lang} in text form. Respond in text."
-    if "respond in text" not in low:
-        return f"{s.rstrip('.')}." + " Respond in text."
-    return s
+def _kokoro_lang_code(language: str) -> str:
+    low = (language or "English").strip().lower()
+    if "british" in low or low in ("en-gb", "uk"):
+        return "b"
+    if "portuguese" in low or low in ("pt", "pt-br", "pt-pt"):
+        return "p"
+    if "spanish" in low or low == "es":
+        return "e"
+    if "french" in low or low == "fr":
+        return "f"
+    if "italian" in low or low == "it":
+        return "i"
+    if "japanese" in low or low == "ja":
+        return "j"
+    if "chinese" in low or "mandarin" in low or low == "zh":
+        return "z"
+    if "hindi" in low or low == "hi":
+        return "h"
+    return "a"
 
 
-def _to_pcm16(wav):
-    x = np.clip(np.asarray(wav, dtype=np.float32).squeeze(), -1.0, 1.0)
-    return (x * 32767.0).astype(np.int16).tobytes()
+def _normalize_kokoro_voice(voice: str, language: str) -> str:
+    v = (voice or "").strip()
+    if v and v.lower() not in ("female", "male"):
+        return v
+    lang_code = _kokoro_lang_code(language)
+    is_male = v.lower() == "male"
+    defaults = {
+        "a": ("am_adam" if is_male else "af_heart"),
+        "b": ("bm_george" if is_male else "bf_emma"),
+        "p": ("pm_alex" if is_male else "pf_dora"),
+        "e": ("em_alex" if is_male else "ef_dora"),
+        "f": ("ff_siwis" if is_male else "ff_siwis"),
+        "i": ("im_nicola" if is_male else "if_sara"),
+        "j": ("jm_kumo" if is_male else "jf_alpha"),
+        "z": ("zm_yunxi" if is_male else "zf_xiaobei"),
+        "h": ("hm_omega" if is_male else "hf_alpha"),
+    }
+    return defaults.get(lang_code, "am_adam" if is_male else "af_heart")
 
 
 def _pcm16_chunks(text, language, voice):
-    """PCM s16le 24 kHz à medida que o modelo fala (stream_slots por frame).
+    """PCM s16le 24 kHz à medida que o modelo fala."""
+    if BACKEND == "tts":
+        lang_code = _kokoro_lang_code(language)
+        k_voice = _normalize_kokoro_voice(voice, language)
+        for res in MODEL.generate(text=text, voice=k_voice, lang_code=lang_code):
+            if getattr(res, "audio", None) is not None:
+                yield _to_pcm16(res.audio)
+        return
 
-    Os 12 codec tokens de cada frame viram 1920 amostras (80 ms); decodifica em
-    lotes de 4 frames p/ amortizar o codec sem perder latência.
-    """
+    import zlib
     import mlx.core as mx
 
+    mx.random.seed(zlib.crc32(str(voice).encode()) & 0x7FFFFFFF)
     tts_lang = _normalize_tts_language(language)
     messages = [
         {"role": "system", "content": f"Perform TTS in {tts_lang} using a {voice} voice."},
@@ -114,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            body = json.dumps({"model": MODEL_PATH, "ready": MODEL is not None}).encode()
+            body = json.dumps({"model": MODEL_PATH, "backend": BACKEND, "ready": MODEL is not None}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -141,6 +186,9 @@ class Handler(BaseHTTPRequestHandler):
         Pedido: {"audioB64": <WAV PCM16 base64>, "instruction": "...", "sample_rate": 16000}
         Resposta: {"text": "..."}
         """
+        if BACKEND != "lfm3":
+            self._send_json(400, {"error": "asr-translate requer modelo STS (LFM3-Audio); modelo atual é TTS-only"})
+            return
         import base64
         t0 = time.monotonic()
         try:
@@ -271,15 +319,31 @@ class Handler(BaseHTTPRequestHandler):
             sample_rate = int(req.get("sample_rate", 16000))
 
             with LOCK:
-                result = MODEL.generate(
-                    text=text,
-                    task="tts",
-                    language=language,
-                    voice=voice,
-                    sample_rate=sample_rate,
-                )
-            audio = np.asarray(result.audio).squeeze()
-            sr = int(result.sample_rate)
+                if BACKEND == "tts":
+                    lang_code = _kokoro_lang_code(req.get("language", "English"))
+                    k_voice = _normalize_kokoro_voice(voice, req.get("language", "English"))
+                    chunks = []
+                    sr = 24000
+                    for res in MODEL.generate(text=text, voice=k_voice, lang_code=lang_code):
+                        if getattr(res, "audio", None) is not None:
+                            chunks.append(np.asarray(res.audio, dtype=np.float32).squeeze())
+                        if getattr(res, "sample_rate", None):
+                            sr = int(res.sample_rate)
+                    audio = np.concatenate(chunks) if chunks else np.zeros((0,), dtype=np.float32)
+                else:
+                    import zlib
+                    import mlx.core as mx
+
+                    mx.random.seed(zlib.crc32(str(voice).encode()) & 0x7FFFFFFF)
+                    result = MODEL.generate(
+                        text=text,
+                        task="tts",
+                        language=language,
+                        voice=voice,
+                        sample_rate=sample_rate,
+                    )
+                    audio = np.asarray(result.audio).squeeze()
+                    sr = int(result.sample_rate)
             if audio.dtype != np.int16:
                 pcm16 = np.clip(audio, -1.0, 1.0)
                 pcm16 = (pcm16 * 32767.0).astype(np.int16)
@@ -312,18 +376,30 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global MODEL, MODEL_PATH
+    global MODEL, MODEL_PATH, BACKEND
     p = argparse.ArgumentParser()
     p.add_argument("--model", required=True, help="caminho do snapshot (ou repo HF)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8091)
     args = p.parse_args()
     MODEL_PATH = args.model
+    BACKEND = _detect_backend(args.model)
 
-    print(f"[sts-sidecar] carregando modelo {args.model} ...", flush=True)
-    from mlx_audio.sts.models.lfm3_audio.model import Model as Lfm3Model
+    print(f"[sts-sidecar] carregando modelo ({BACKEND}) {args.model} ...", flush=True)
+    if BACKEND == "tts":
+        from pathlib import Path
+        from mlx_audio.tts.utils import load_model
 
-    MODEL = Lfm3Model.from_pretrained(args.model)
+        MODEL = load_model(Path(args.model))
+        try:
+            for _ in MODEL.generate(text="Warmup.", voice="af_heart", lang_code="a"):
+                pass
+        except Exception as e:
+            print(f"[sts-sidecar] aviso warmup tts: {e}", flush=True)
+    else:
+        from mlx_audio.sts.models.lfm3_audio.model import Model as Lfm3Model
+
+        MODEL = Lfm3Model.from_pretrained(args.model)
     print("[sts-sidecar] PRONTO", flush=True)
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)

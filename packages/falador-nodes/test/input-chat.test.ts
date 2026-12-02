@@ -17,17 +17,17 @@ describe('input.chat — componente de entrada por texto/prompt', () => {
         stopWhenSourcesDone: false,
         nodes: [
           { id: 'chat', type: 'input.chat', params: { placeholder: 'Digite aqui…' } },
-          { id: 'cap_p', type: 'sink.captions', params: { mode: 'callback', showParcials: true } },
-          { id: 'cap_t', type: 'sink.captions', params: { mode: 'callback', showParcials: true } },
+          { id: 'cap_p', type: 'out.speech', params: {} },
+          { id: 'cap_t', type: 'out.speech', params: {} },
         ],
         edges: [
-          { from: 'chat.out', to: 'cap_p.phrase', capacity: 8, overflow: 'block' },
-          { from: 'chat.parcs', to: 'cap_t.in', capacity: 8, overflow: 'block' },
+          { from: 'chat.out', to: 'cap_p.in_txt', capacity: 8, overflow: 'block' },
+          { from: 'chat.parcs', to: 'cap_t.in_stream', capacity: 8, overflow: 'block' },
         ],
         bindings: {
           chat: { __registerChatInput: (fn: ChatSendFn) => { sendChat = fn; } },
-          cap_p: { __onCaption: (c: { text: string; final: boolean; trace?: unknown }) => phrases.push(c) },
-          cap_t: { __onCaption: (c: { text: string; final: boolean; trace?: unknown }) => parcs.push(c) },
+          cap_p: { __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean; trace?: unknown }) => phrases.push(c) },
+          cap_t: { __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean; trace?: unknown }) => parcs.push(c) },
         },
       },
       reg,
@@ -83,14 +83,14 @@ describe('input.chat — componente de entrada por texto/prompt', () => {
           nodes: [
             { id: 'chat', type: 'input.chat', params: { initialMessage: 'Qual o status da API?' } },
             { id: 'llm', type: 'llm.omlx', params: { baseUrl: `http://127.0.0.1:${port}`, enableThinking: false } },
-            { id: 'cap', type: 'sink.captions', params: { mode: 'callback', showParcials: false } },
+            { id: 'cap', type: 'out.speech', params: {} },
           ],
           edges: [
             { from: 'chat.out', to: 'llm.in', capacity: 8, overflow: 'block' },
-            { from: 'llm.out', to: 'cap.in', capacity: 8, overflow: 'block' },
+            { from: 'llm.out', to: 'cap.in_stream', capacity: 8, overflow: 'block' },
           ],
           bindings: {
-            cap: { __onCaption: (c: { text: string; final: boolean }) => { if (c.final) finals.push(c.text); } },
+            cap: { __isAudioMuted: () => true, __onCaption: (c: { text: string; final: boolean }) => { if (c.final) finals.push(c.text); } },
           },
         },
         reg,

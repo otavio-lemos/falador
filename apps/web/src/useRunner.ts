@@ -195,10 +195,21 @@ export function applyRunnerEvent(ev: RunnerEvent, h: RunnerHandlers): void {
     }
   } else if (ev.type === 'caption') {
     const trace = ev.trace && typeof ev.trace === 'object' ? (ev.trace as TraceMeta) : undefined;
-    h.setCaptions((c) => [
-      ...c.slice(-120),
-      { nodeId: String(ev.nodeId), text: String(ev.text ?? ''), final: !!ev.final, ts: Date.now(), ...(ev.kind === 'stt' ? { kind: 'stt' as const } : {}), ...(trace ? { trace } : {}) },
-    ]);
+    const nodeId = String(ev.nodeId);
+    const isFinal = !!ev.final;
+    const nextEntry = {
+      nodeId,
+      text: String(ev.text ?? ''),
+      final: isFinal,
+      ts: Date.now(),
+      ...(ev.kind === 'stt' ? { kind: 'stt' as const } : {}),
+      ...(trace ? { trace } : {}),
+    };
+    h.setCaptions((c) => {
+      // Substitui o parcial não-final anterior do mesmo nó para não estourar o buffer e apagar histórico final.
+      const cleaned = c.filter((item) => item.final || item.nodeId !== nodeId);
+      return [...cleaned.slice(-200), nextEntry];
+    });
     if (trace) {
       const bd = computeBreakdown(trace);
       if (Object.keys(bd).length > 0) {

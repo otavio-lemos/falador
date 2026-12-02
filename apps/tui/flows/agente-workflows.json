@@ -5,18 +5,16 @@
   "nodes": [
     {
       "id": "input",
-      "type": "capture.ffmpeg",
+      "type": "capture",
       "params": {
         "input": "",
-        "chunkMs": 80,
         "backend": "chat",
-        "placeholder": "Descreva o workflow que deseja criar, editar ou pesquisar…",
         "isDefault": true
       }
     },
     {
       "id": "asr",
-      "type": "asr.realtime",
+      "type": "asr.transcript",
       "params": {
         "model": "/Users/otaviolemos/.cache/huggingface/hub/models--mlx-community--Voxtral-Mini-4B-Realtime-2602-4bit/snapshots/fdebf7b2af834a1db4b8a3c99ab7480b333adf9e",
         "serverVad": true,
@@ -57,32 +55,26 @@
     },
     {
       "id": "resposta",
-      "type": "sink.captions",
-      "params": {
-        "mode": "callback",
-        "showParcials": true,
-        "outputMode": "write",
-        "language": "Portuguese",
-        "isDefault": true
-      }
+      "type": "out.speech",
+      "params": {}
     }
   ],
   "edges": [
     {
-      "from": "input.out",
-      "to": "asr.in",
+      "from": "input.out_wav",
+      "to": "asr.in_wav",
       "capacity": 32,
       "overflow": "drop_oldest",
       "ttlMs": 1500
     },
     {
-      "from": "asr.out",
+      "from": "asr.out_stream",
       "to": "agente.parcs",
       "capacity": 16,
       "overflow": "drop_oldest"
     },
     {
-      "from": "input.out_text",
+      "from": "input.out_txt",
       "to": "agente.in",
       "capacity": 8,
       "overflow": "block"
@@ -101,7 +93,7 @@
     },
     {
       "from": "agente.out",
-      "to": "resposta.in",
+      "to": "resposta.in_stream",
       "capacity": 16,
       "overflow": "drop_oldest"
     }

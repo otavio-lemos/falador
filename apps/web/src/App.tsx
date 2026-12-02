@@ -9,11 +9,14 @@ import { BuilderView } from './views/BuilderView';
 import { LiveView } from './views/LiveView';
 import { PromptFaladorPopupPage } from './pages/PromptFaladorPopupPage';
 import { useRunner } from './useRunner';
-import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, fetchServiceStatus, type Catalog, type Flow, type ContextDoc, type ServiceStatusMap } from './api';
+import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchMics, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, fetchServiceStatus, type Catalog, type Flow, type ContextDoc, type ServiceStatusMap } from './api';
 import { isOmniModel, serviceOfNode } from './data';
 import { applyContext, inferOutputLanguage, isDecisionModel, resolveDefaultNodeId, sanitizeFlow } from './live-utils';
 
-// Serviços (nome:porta) que o workflow realmente usa — para subir/parar só o necessário.
+// Serviços residentes do stack (o host :8787 nunca é parado). Parar = derrubar TODAS as soluções.
+const ALL_SERVICES = ['omlx', 'asr', 'tts', 'omni'];
+
+// Serviços (nome:porta) que o workflow realmente usa — para subir só o necessário.
 const flowServices = (f: Flow): string[] => {
   const set = new Set<string>();
   for (const n of f.nodes) {
@@ -24,31 +27,30 @@ const flowServices = (f: Flow): string[] => {
   return [...set];
 };
 
+// Modelos exatos selecionados na tela para cada sidecar (asr/tts/omni).
+const flowServiceModels = (f: Flow): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const n of f.nodes) {
+    if (n.enabled === false) continue;
+    const svc = serviceOfNode(n.type, n.params);
+    const m = typeof n.params?.model === 'string' ? n.params.model.trim() : '';
+    if (!m || m === '-' || m === '—') continue;
+    if ((svc === 'asr' || svc === 'tts' || svc === 'omni') && !out[svc]) {
+      out[svc] = m;
+    }
+  }
+  return out;
+};
+
 type InputMode = 'apps' | 'mic' | 'chat';
 type OutputMode = 'write' | 'speak';
 
-function readSavedInputMode(): InputMode | null {
-  try {
-    const v = localStorage.getItem('falador.inputMode');
-    if (v === 'apps' || v === 'mic' || v === 'chat') return v;
-  } catch { /* ignore */ }
-  return null;
-}
-
-function readSavedOutputMode(): OutputMode | null {
-  try {
-    const v = localStorage.getItem('falador.outputMode');
-    if (v === 'write' || v === 'speak') return v;
-  } catch { /* ignore */ }
-  return null;
-}
-
 function modeFromFlow(f: Flow): InputMode {
-  const defId = resolveDefaultNodeId(f, 'capture.ffmpeg');
-  const cap = (defId ? f.nodes.find((n) => n.id === defId) : undefined) ?? f.nodes.find((n) => n.type === 'capture.ffmpeg');
+  const defId = resolveDefaultNodeId(f, 'capture');
+  const cap = (defId ? f.nodes.find((n) => n.id === defId) : undefined) ?? f.nodes.find((n) => n.type === 'capture');
   if (cap) {
     const backend = String(cap.params?.backend ?? 'chat');
-    if (backend === 'chat' || cap.params?.muted === true || cap.enabled === false) return 'chat';
+    if (backend === 'chat' || cap.enabled === false) return 'chat';
     if (backend === 'sounddevice') return 'mic';
     return 'apps';
   }
@@ -56,10 +58,8 @@ function modeFromFlow(f: Flow): InputMode {
 }
 
 function outputModeFromFlow(f: Flow): OutputMode {
-  const defId = resolveDefaultNodeId(f, 'sink.captions');
-  const out = (defId ? f.nodes.find((n) => n.id === defId) : undefined) ?? f.nodes.find((n) => n.type === 'sink.captions');
-  if (out) return out.params?.outputMode === 'speak' ? 'speak' : 'write';
-  return 'write';
+  const out = f.nodes.find((n) => n.type === 'out.speech' && n.enabled !== false);
+  return out ? 'speak' : 'write';
 }
 
 function scenarioLabel(name: string): string {
@@ -98,9 +98,9 @@ export function App() {
   const [theme, setTheme] = useState<'g100' | 'white'>(() => {
     try { return localStorage.getItem('falador.theme') === 'white' ? 'white' : 'g100'; } catch { return 'g100'; }
   });
-  const [inputMode, setInputMode] = useState<InputMode>(() => readSavedInputMode() ?? 'chat');
+  const [inputMode, setInputMode] = useState<InputMode>('chat');
   const lastVoiceModeRef = useRef<'apps' | 'mic'>('mic');
-  const [outputMode, setOutputMode] = useState<OutputMode>(() => readSavedOutputMode() ?? 'write');
+  const [outputMode, setOutputMode] = useState<OutputMode>('write');
   const [inputResetTick, setInputResetTick] = useState(0);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [flows, setFlows] = useState<{ name: string; description: string }[]>([]);
@@ -110,6 +110,7 @@ export function App() {
   const [liveFlow, setLiveFlow] = useState<Flow | null>(null);
   const [models, setModels] = useState<{ omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] }>({ omlx: [], cache: [] });
   const [apps, setApps] = useState<string[]>([]);
+  const [mics, setMics] = useState<{ id: number; name: string; sampleRate: number }[]>([]);
   const [contextDocs, setContextDocs] = useState<ContextDoc[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -153,7 +154,7 @@ export function App() {
       setCurrentFlow(defaultName || '');
       if (defaultName) {
         fetchFlow(defaultName).then((f) => {
-          const initialMode = readSavedInputMode() ?? modeFromFlow(f);
+          const initialMode = modeFromFlow(f);
           const initialOut = outputModeFromFlow(f);
           if (initialMode !== 'chat') lastVoiceModeRef.current = initialMode;
           setInputMode(initialMode);
@@ -164,84 +165,9 @@ export function App() {
     }).catch(() => setToast('Falha ao listar flows'));
     fetchModels().then(syncModels).catch(() => {});
     fetchApps().then(setApps).catch(() => {});
+    fetchMics().then(setMics).catch(() => {});
     fetchContext().then(setContextDocs).catch(() => {});
   }, [syncModels]);
-
-  // Se o workflow carregado referencia um modelo LLM/Agente/Decisão que não existe mais no /v1/models do omlx,
-  // ajusta automaticamente para o primeiro modelo disponível no /v1/models (evitando HTTP 404).
-  useEffect(() => {
-    if (models.omlx.length === 0 || !liveFlow) return;
-    const typeById = new Map<string, string>((models.details ?? []).map((d) => [d.id, d.model_type]));
-    const chatModels = models.omlx.filter((m) => {
-      const mt = typeById.get(m);
-      return (!mt || mt === 'llm' || mt === 'vlm') && !/silero|vad\b|lfm.*audio|voxtral/i.test(m) && !isDecisionModel(m, mt);
-    });
-    const decisionModels = models.omlx.filter((m) => isDecisionModel(m, typeById.get(m)));
-    if (chatModels.length === 0) return;
-    const resolveOmlxId = (val: unknown, allowed: string[], fallback: string): string => {
-      if (typeof val !== 'string' || !val || val === '-' || val === '—') return fallback;
-      if (allowed.includes(val)) return val;
-      const shortVal = val.split('/').pop()?.replace(/^models--/, '').replace(/--/g, '/') ?? val;
-      const match = allowed.find((m) => {
-        const shortM = m.split('/').pop()?.replace(/^models--/, '').replace(/--/g, '/') ?? m;
-        return (
-          m === val ||
-          shortM === shortVal ||
-          m.endsWith(`--${val}`) ||
-          m.endsWith(`/${val}`) ||
-          val.endsWith(`--${m}`) ||
-          val.endsWith(`/${m}`)
-        );
-      });
-      return match ?? fallback;
-    };
-    let changed = false;
-    const nextNodes = liveFlow.nodes.map((n) => {
-      if (n.type === 'llm.omlx' || n.type === 'translate.llm.omlx' || n.type === 'translate.llm.splash' || n.type === 'agent.tools' || n.type === 'goal.validator') {
-        const nextParams = { ...n.params };
-        let nodeChanged = false;
-        const resolvedModel = resolveOmlxId(n.params.model, chatModels, chatModels[0]);
-        if (n.params.model !== resolvedModel) {
-          nextParams.model = resolvedModel;
-          nodeChanged = true;
-        }
-        if (n.type === 'agent.tools') {
-          if (typeof n.params.validatorModel === 'string') {
-            const resolvedVal = resolveOmlxId(n.params.validatorModel, chatModels, chatModels[0]);
-            if (n.params.validatorModel !== resolvedVal) {
-              nextParams.validatorModel = resolvedVal;
-              nodeChanged = true;
-            }
-          }
-          if (typeof n.params.d1Model === 'string' && decisionModels.length > 0) {
-            const resolvedD1 = resolveOmlxId(n.params.d1Model, decisionModels, decisionModels[0]);
-            if (n.params.d1Model !== resolvedD1) {
-              nextParams.d1Model = resolvedD1;
-              nodeChanged = true;
-            }
-          }
-        }
-        if (nodeChanged) {
-          changed = true;
-          return { ...n, params: nextParams };
-        }
-      }
-      if ((n.type === 'decision.llm' || n.type === 'turn.detector') && decisionModels.length > 0) {
-        const allowed = n.type === 'decision.llm' ? [...decisionModels, ...chatModels] : decisionModels;
-        const resolvedDec = resolveOmlxId(n.params.model, allowed, decisionModels[0]);
-        if (n.params.model !== resolvedDec) {
-          changed = true;
-          return { ...n, params: { ...n.params, model: resolvedDec } };
-        }
-      }
-      return n;
-    });
-    if (changed) {
-      const updated = { ...liveFlow, nodes: nextNodes };
-      setLiveFlow(updated);
-      if (runner.running) startWithContext(updated, currentFlow);
-    }
-  }, [models, liveFlow]);
 
   const registerActions = useCallback((a: { getFlow: () => Flow; save: () => void }) => { actionsRef.current = a; }, []);
   const handleFlowLoaded = useCallback((name: string | null) => { setReadyFlow(name); }, []);
@@ -268,37 +194,33 @@ export function App() {
   }, [runner.agentSteps, refreshFlows]);
 
   const applyInputMode = (f: Flow, mode: InputMode, targetNodeId?: string): Flow => {
-    const targetId = targetNodeId ?? resolveDefaultNodeId(f, 'capture.ffmpeg');
-    const asrTurnTypes = new Set(['asr.realtime', 'asr.realtime.translate', 'turn.detector']);
+    const targetId = targetNodeId ?? resolveDefaultNodeId(f, 'capture');
+    const asrTurnTypes = new Set(['asr.transcript', 'asr.realtime.translate', 'turn.detector']);
     const asrTurnIds = new Set(f.nodes.filter((n) => asrTurnTypes.has(n.type)).map((n) => n.id));
     const voiceOnlySinkIds = new Set<string>();
     for (const n of f.nodes) {
-      if (n.type !== 'sink.captions') continue;
+      if (n.type !== 'out.speech') continue;
       const incoming = f.edges.filter((e) => e.to.split('.')[0] === n.id);
       if (incoming.length > 0 && incoming.every((e) => asrTurnIds.has(e.from.split('.')[0]))) {
         voiceOnlySinkIds.add(n.id);
       }
     }
     const updatedInputs = f.nodes.map((n) => {
-      if (n.type === 'capture.ffmpeg' && (!targetId || n.id === targetId)) {
+      if (n.type === 'capture' && (!targetId || n.id === targetId)) {
         const params: Record<string, unknown> = { ...n.params };
-        delete params.muted;
         if (mode === 'chat') {
           params.backend = 'chat';
         } else if (mode === 'mic') {
           params.backend = 'sounddevice';
-          params.input = '';
         } else {
           params.backend = 'sck';
-          // NÃO apagar o app configurado no flow: input vazio faz o capture-sck capturar
-          // TODOS os apps — inclusive o afplay da própria tradução (eco e texto repetido).
         }
         return { ...n, enabled: true, params };
       }
       return n;
     });
     const voiceOn = updatedInputs.some(
-      (n) => n.type === 'capture.ffmpeg' && n.enabled !== false && n.params?.backend !== 'chat' && n.params?.muted !== true,
+      (n) => n.type === 'capture' && n.enabled !== false && n.params?.backend !== 'chat',
     );
     return {
       ...f,
@@ -315,23 +237,17 @@ export function App() {
   };
 
   const applyOutputMode = (f: Flow, mode: OutputMode, targetNodeId?: string): Flow => {
-    const targetId = targetNodeId ?? resolveDefaultNodeId(f, 'sink.captions');
     return {
       ...f,
       nodes: f.nodes.map((n) => {
-        if (n.type === 'sink.captions' && (!targetId || n.id === targetId)) {
-          const nextParams: Record<string, unknown> = { ...n.params, outputMode: mode };
-          if (mode === 'speak') {
-            if (!nextParams.language || typeof nextParams.language !== 'string') {
-              nextParams.language = inferOutputLanguage(f, n.id);
-            }
-            if (!nextParams.model || nextParams.model === '-' || nextParams.model === '—') {
-              nextParams.model = String(nextParams.ttsUrl ?? '').includes(':8092')
-                ? 'LFM3-Omni-2B-MLX-8bit'
-                : 'LiquidAI--LFM3-Audio-2B-MLX-8bit';
-            }
+        if (n.type === 'out.speech' && (!targetNodeId || n.id === targetNodeId)) {
+          const nextParams: Record<string, unknown> = { ...n.params };
+          if (mode === 'speak' && (!nextParams.model || nextParams.model === '-' || nextParams.model === '—')) {
+            nextParams.model = String(nextParams.ttsUrl ?? '').includes(':8092')
+              ? 'LFM3-Omni-2B-MLX-8bit'
+              : 'LiquidAI--LFM3-Audio-2B-MLX-8bit';
           }
-          return { ...n, params: nextParams };
+          return { ...n, enabled: mode === 'speak', params: nextParams };
         }
         if (n.type === 'sink.playback' || n.type === 'tts.sts') {
           return { ...n, params: { ...n.params, muted: mode === 'write' } };
@@ -341,6 +257,61 @@ export function App() {
     };
   };
 
+  const startWithContext = (f: Flow, name?: string, testMode = false) =>
+    runner.start(applyContext(sanitizeFlow(f, models), contextDocs), name ?? currentFlow, testMode);
+
+  // Sobe/reinicia SÓ os serviços do workflow com os modelos exatos selecionados na tela.
+  // Se o modelo selecionado não existir localmente, falha explicitamente (sem fallback).
+  const ensureServicesAndStart = (f: Flow, testMode = false) => {
+    const services = flowServices(f);
+    const serviceModels = flowServiceModels(f);
+    void (async () => {
+      try {
+        const startRes = await fetch('/api/services/start', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ services, models: serviceModels }),
+        });
+        const startData = await startRes.json().catch(() => ({}));
+        if (!startRes.ok || startData?.ok === false) {
+          setToast(String(startData?.error || 'Falha ao subir serviços com os modelos da tela'));
+          return;
+        }
+        const restarted: string[] = Array.isArray(startData?.restarted) ? startData.restarted : [];
+        const resolvedModels = (startData?.resolvedModels && typeof startData.resolvedModels === 'object' ? startData.resolvedModels : {}) as Record<string, string>;
+        const modelsReady = (stRes: { services: ServiceStatusMap; loadedModels?: { tts?: string | null; omni?: string | null; asr?: string[] } } | null) => {
+          if (!stRes) return true;
+          const want = services as (keyof ServiceStatusMap)[];
+          if (!want.every((s) => stRes.services[s] === true)) return false;
+          for (const svc of ['tts', 'omni'] as const) {
+            const expected = resolvedModels[svc];
+            const loaded = stRes.loadedModels?.[svc];
+            if (expected && typeof loaded === 'string' && loaded !== expected) return false;
+          }
+          return true;
+        };
+        if (restarted.length > 0) {
+          setToast(`Reiniciando (${restarted.join(', ')}) com modelo selecionado na tela…`);
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        const st = await fetchServiceStatus();
+        if (!modelsReady(st)) {
+          if (restarted.length === 0) setToast(`Subindo serviços (${services.join(', ')}) — aguardando ficarem prontos…`);
+          const deadline = Date.now() + 90_000;
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const st2 = await fetchServiceStatus().catch(() => null);
+            if (modelsReady(st2)) break;
+          }
+        }
+      } catch (e) {
+        setToast(`Erro ao iniciar serviços: ${String(e)}`);
+        return;
+      }
+      startWithContext(f, currentFlow, testMode);
+    })();
+  };
+
   const onTest = () => {
     const f = actionsRef.current?.getFlow();
     if (!f) return;
@@ -348,50 +319,24 @@ export function App() {
       setToast('Adicione pelo menos um nó antes de testar');
       return;
     }
-    runner.start(applyContext(sanitizeFlow(f, models), contextDocs), currentFlow, true);
+    ensureServicesAndStart(f, true);
   };
-  const startWithContext = (f: Flow, name?: string) =>
-    runner.start(applyContext(sanitizeFlow(f, models), contextDocs), name ?? currentFlow);
 
   // Botão Iniciar: sobe SÓ os serviços do workflow (faladorctl) antes do run, sem rebuild.
   const handleStart = (f: Flow) => {
-    const services = flowServices(f);
-    void fetch('/api/services/start', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ services }),
-    }).catch(() => {});
-    void (async () => {
-      // Espera os serviços do flow responderem antes do run: modelo de ASR leva até ~60 s p/ carregar
-      // e o :8090 aceita o WS mas engole o áudio em silêncio nesse meio-tempo (medido 2026-11-29:
-      // asr out=0 com 368 chunks entregues). Sem isso o primeiro Iniciar pós-boot parece "morto".
-      try {
-        const st = await fetchServiceStatus();
-        const want = services as (keyof ServiceStatusMap)[];
-        const down = want.filter((s) => st.services[s] !== true);
-        if (down.length > 0) {
-          setToast(`Subindo serviços (${down.join(', ')}) — aguardando ficarem prontos…`);
-          const deadline = Date.now() + 90_000;
-          while (Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 2000));
-            const st2 = await fetchServiceStatus().catch(() => null);
-            if (!st2 || want.every((s) => st2.services[s] === true)) break;
-          }
-        }
-      } catch { /* segue mesmo se o status falhar */ }
-      startWithContext(f);
-    })();
+    ensureServicesAndStart(f, false);
   };
 
-  // Botão Parar: derruba os serviços do workflow + para o run.
+  // Botão Parar: derruba TODAS as soluções (menos o host :8787) + para o run.
   const handleStop = () => {
-    const services = liveFlow ? flowServices(liveFlow) : [];
     void fetch('/api/services/stop', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ services }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ services: ALL_SERVICES }),
     }).catch(() => {});
     runner.stop();
   };
 
   const setModeAndSync = (next: InputMode, baseFlow = liveFlow, targetNodeId?: string) => {
-    const defId = baseFlow ? resolveDefaultNodeId(baseFlow, 'capture.ffmpeg') : null;
+    const defId = baseFlow ? resolveDefaultNodeId(baseFlow, 'capture') : null;
     const isDefault = !targetNodeId || !defId || targetNodeId === defId;
     if (isDefault) {
       if (next !== 'chat') lastVoiceModeRef.current = next;
@@ -406,9 +351,7 @@ export function App() {
   };
 
   const setOutputModeAndSync = (next: OutputMode, baseFlow = liveFlow, targetNodeId?: string) => {
-    const defId = baseFlow ? resolveDefaultNodeId(baseFlow, 'sink.captions') : null;
-    const isDefault = !targetNodeId || !defId || targetNodeId === defId;
-    if (isDefault) {
+    if (!targetNodeId) {
       setOutputMode(next);
       try { localStorage.setItem('falador.outputMode', next); } catch { /* ignore */ }
     }
@@ -420,7 +363,7 @@ export function App() {
   };
 
   const onToggleInputMode = () => {
-    const defId = liveFlow ? resolveDefaultNodeId(liveFlow, 'capture.ffmpeg') ?? undefined : undefined;
+    const defId = liveFlow ? resolveDefaultNodeId(liveFlow, 'capture') ?? undefined : undefined;
     setInputResetTick((n) => n + 1);
     if (inputMode === 'chat') {
       setModeAndSync(lastVoiceModeRef.current, liveFlow, defId);
@@ -449,6 +392,7 @@ export function App() {
     setLiveFlow(applyOutputMode(applyInputMode(f, initialMode), initialOut));
     setView('live');
     fetchApps().then(setApps).catch(() => {});
+    fetchMics().then(setMics).catch(() => {});
     fetchModels().then(setModels).catch(() => {});
   };
   const onSave = () => { actionsRef.current?.save(); setToast('Workflow salvo'); };
@@ -502,41 +446,69 @@ export function App() {
   const onUpdateStage = (nodeId: string, param: string, value: unknown) => {
     if (!liveFlow) return;
     const target = liveFlow.nodes.find((n) => n.id === nodeId);
-    if (target?.type === 'capture.ffmpeg' && param === 'backend') {
+    if (target?.type === 'capture' && param === 'backend') {
       const mode: InputMode = value === 'mic' ? 'mic' : value === 'chat' ? 'chat' : 'apps';
       setModeAndSync(mode, liveFlow, nodeId);
       return;
     }
-    if (target?.type === 'sink.captions' && param === 'outputMode') {
-      const mode: OutputMode = value === 'speak' ? 'speak' : 'write';
-      setOutputModeAndSync(mode, liveFlow, nodeId);
+    // Segundo dropdown do Input: qual app (Apps) ou qual entrada (Mic). Não mexe no backend.
+    if (target?.type === 'capture' && param === 'input') {
+      const updated: Flow = {
+        ...liveFlow,
+        nodes: liveFlow.nodes.map((n) =>
+          n.id === nodeId ? { ...n, params: { ...n.params, input: String(value ?? '') } } : n,
+        ),
+      };
+      setLiveFlow(updated);
+      if (runner.running) startWithContext(updated, currentFlow);
       return;
     }
-    if (target?.type === 'sink.captions' && param === 'model') {
-      const defId = resolveDefaultNodeId(liveFlow, 'sink.captions');
-      const isDefault = !defId || defId === nodeId;
-      const isWriteOnly = !value || value === '-' || value === '—';
-      const nextMode: OutputMode = isWriteOnly ? 'write' : 'speak';
-      if (isDefault) {
-        setOutputMode(nextMode);
-        try { localStorage.setItem('falador.outputMode', nextMode); } catch { /* ignore */ }
+    // Runner do asr.transcript: 1º dropdown = modo (Stream/Full), 2º = modelo.
+    if (target?.type === 'asr.transcript' && (param === 'mode' || param === 'model')) {
+      const patch: Record<string, unknown> =
+        param === 'mode' ? { mode: value === 'full' ? 'full' : 'stream' } : { model: String(value ?? '') };
+      let updated: Flow = {
+        ...liveFlow,
+        nodes: liveFlow.nodes.map((n) => (n.id === nodeId ? { ...n, params: { ...n.params, ...patch } } : n)),
+      };
+      // Quando o mode muda, reescreve SÓ as arestas que saem deste nó, trocando o
+      // par de portas no MESMO consumidor: out_stream→in_stream vira out_txt→in_txt
+      // (e vice-versa). Mudar só o lado FROM deixava o TO na porta errada
+      // (phrase→tokens_parcial = PORT_TYPE_MISMATCH, medido 2026-12-01 15:05:42).
+      if (param === 'mode') {
+        const newMode = value === 'full' ? 'full' : 'stream';
+        const fromStream = `${nodeId}.out_stream`;
+        const fromTxt = `${nodeId}.out_txt`;
+        const newFrom = newMode === 'full' ? fromTxt : fromStream;
+        const swapIn = (to: string): string => {
+          if (to.endsWith('.in_stream')) return `${to.slice(0, -'.in_stream'.length)}.in_txt`;
+          if (to.endsWith('.in_txt')) return `${to.slice(0, -'.in_txt'.length)}.in_stream`;
+          return to;
+        };
+        updated = {
+          ...updated,
+          edges: updated.edges.map((e) => {
+            if (e.from === fromStream || e.from === fromTxt) {
+              const to = swapIn(e.to);
+              return newFrom === e.from && to === e.to ? e : { ...e, from: newFrom, to };
+            }
+            return e;
+          }),
+        };
       }
+      setLiveFlow(updated);
+      if (runner.running) startWithContext(updated, currentFlow);
+      return;
+    }
+    if (target?.type === 'out.speech' && param === 'model') {
+      const modelStr = String(value);
       const next: Flow = {
         ...liveFlow,
         nodes: liveFlow.nodes.map((n) => {
           if (n.id !== nodeId) return n;
-          if (isWriteOnly) {
-            return { ...n, params: { ...n.params, model: '-', outputMode: 'write' } };
-          }
-          const modelStr = String(value);
           const nextParams: Record<string, unknown> = {
             ...n.params,
             model: modelStr,
-            outputMode: 'speak',
-            language:
-              typeof n.params.language === 'string' && n.params.language.trim() !== ''
-                ? n.params.language
-                : inferOutputLanguage(liveFlow, nodeId),
           };
           const curTtsUrl = String(n.params.ttsUrl ?? '').trim();
           if (!curTtsUrl || curTtsUrl === 'http://127.0.0.1:8091' || curTtsUrl === 'http://127.0.0.1:8092') {
@@ -546,7 +518,7 @@ export function App() {
         }),
       };
       setLiveFlow(next);
-      if (runner.running) startWithContext(next);
+      if (runner.running) startWithContext(next, currentFlow);
       return;
     }
     if (
@@ -583,9 +555,6 @@ export function App() {
       ...liveFlow,
       nodes: liveFlow.nodes.map((n) => {
         if (n.id !== nodeId) {
-          if (syncSinkLang && n.type === 'sink.captions') {
-            return { ...n, params: { ...n.params, language: syncSinkLang } };
-          }
           return n;
         }
         // Dropdown do Carbon devolve id string; params numéricos (maxResults/topK/maxPages)
@@ -626,7 +595,7 @@ export function App() {
     if (runner.running) startWithContext(next);
   };
   const onRegenerate = () => { if (liveFlow && runner.running) startWithContext(liveFlow); };
-  const onExit = () => { runner.stop(); };
+  const onExit = () => { handleStop(); };
   const onReset = async () => {
     runner.reset();
     await Promise.allSettled([clearLogs(), resetHistory('*')]);
@@ -662,6 +631,7 @@ export function App() {
       setLiveFlow(applyOutputMode(applyInputMode(f, m), outM));
       setView('live');
       fetchApps().then(setApps).catch(() => {});
+      fetchMics().then(setMics).catch(() => {});
       fetchModels().then(setModels).catch(() => {});
     } catch {
       setToast('Falha ao abrir o Agente de Workflows');
@@ -711,7 +681,7 @@ export function App() {
             onDuplicateFlow={() => void onDuplicateFlow()}
             onDeleteFlow={() => void onDeleteFlow()}
             onTest={onTest} onGoLive={onGoLive}
-            onGoBuilder={() => setView('builder')} onStop={runner.stop}
+            onGoBuilder={() => setView('builder')} onStop={handleStop}
             onOpenWorkflowAgent={() => void onOpenWorkflowAgent()}
           />
         )}
@@ -724,8 +694,8 @@ export function App() {
                   runner={runner}
                   registerActions={registerActions} onFlowLoaded={handleFlowLoaded} onSaved={refreshFlows}
                   onEditFlow={() => setEditFlowOpen(true)}
-                  models={models} apps={apps}
-                  onRefreshApps={() => fetchApps().then(setApps).catch(() => {})}
+                  models={models} apps={apps} mics={mics}
+                  onRefreshApps={() => { fetchApps().then(setApps).catch(() => {}); fetchMics().then(setMics).catch(() => {}); }}
                   onServiceStatus={handleServiceStatus}
                 />
               </div>
@@ -738,7 +708,7 @@ export function App() {
               inputMode={inputMode} outputMode={outputMode}
               inputResetTick={inputResetTick}
               onToggleMicMute={onToggleInputMode}
-              models={models} apps={apps}
+              models={models} apps={apps} mics={mics}
               contextDocs={contextDocs} onUploadDoc={onUploadDoc} onRemoveDoc={onRemoveDoc}
               onStart={handleStart}
               onStop={handleStop}

@@ -1,14 +1,13 @@
 // falador-nodes — ponto de entrada: registro dos nós reais
 import type { Registry } from '../../falador-graph/src/index.ts';
 import { llmOmlx } from './llm-omlx.ts';
-import { translateLlmOmlx } from './translate-llm-omlx.ts';
+import { translateLlm } from './translate-llm.ts';
 import { llmSplash } from './llm-splash.ts';
-import { translateLlmSplash } from './translate-llm-splash.ts';
 import { ttsSts } from './tts-sts.ts';
-import { asrRealtime, LFM3_AUDIO_SNAPSHOT } from './asr-realtime.ts';
+import { asrTranscript, LFM3_AUDIO_SNAPSHOT } from './asr-transcript.ts';
 import { asrLfm3 } from './asr-lfm3.ts';
-import { captureFfmpeg } from './capture-ffmpeg.ts';
-import { sinkCaptions, sinkPlayback } from './sinks.ts';
+import { captureInput } from './capture.ts';
+import { outSpeech, sinkPlayback } from './sinks.ts';
 import { humanApprove } from './human-approve.ts';
 import { decisionLlm } from './decision-llm.ts';
 import { turnDetector } from './turn-detector.ts';
@@ -23,15 +22,14 @@ import { toolCrawler } from './tool-crawler.ts';
 import { goalValidator } from './goal-validator.ts';
 
 export { llmOmlx, type ContextProvider } from './llm-omlx.ts';
-export { translateLlmOmlx } from './translate-llm-omlx.ts';
+export { translateLlm } from './translate-llm.ts';
 export { llmSplash } from './llm-splash.ts';
-export { translateLlmSplash } from './translate-llm-splash.ts';
 export { ttsSts, type AudioChunkPayload } from './tts-sts.ts';
 export { splash } from './splash.ts';
-export { asrRealtime, LFM3_AUDIO_SNAPSHOT, VOXTRAL_SNAPSHOT } from './asr-realtime.ts';
+export { asrTranscript, LFM3_AUDIO_SNAPSHOT, VOXTRAL_SNAPSHOT } from './asr-transcript.ts';
 export { asrLfm3 } from './asr-lfm3.ts';
-export { captureFfmpeg } from './capture-ffmpeg.ts';
-export { sinkCaptions, sinkPlayback } from './sinks.ts';
+export { captureInput } from './capture.ts';
+export { outSpeech, sinkPlayback } from './sinks.ts';
 export { humanApprove, type GateHolder, type GateMeta } from './human-approve.ts';
 export { decisionLlm } from './decision-llm.ts';
 export { turnDetector } from './turn-detector.ts';
@@ -103,14 +101,13 @@ export { postJsonBytes, postSse, payloadText, omlxAuthHeaders } from './sse.ts';
 export function registerFaladorNodes(registry: Registry): Registry {
   return registry
     .register(llmOmlx)
-    .register(translateLlmOmlx)
+    .register(translateLlm)
     .register(llmSplash)
-    .register(translateLlmSplash)
     .register(ttsSts)
-    .register(asrRealtime)
+    .register(asrTranscript)
     .register(asrLfm3)
-    .register(captureFfmpeg)
-    .register(sinkCaptions)
+    .register(captureInput)
+    .register(outSpeech)
     .register(sinkPlayback)
     .register(humanApprove)
     .register(decisionLlm)

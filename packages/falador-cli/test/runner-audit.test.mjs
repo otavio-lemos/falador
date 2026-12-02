@@ -67,12 +67,12 @@ function auditFlow(llmUrl) {
         params: { baseUrl: llmUrl, model: 'exec-model', validatorModel: 'val-model', approvalPolicy: 'never', maxSteps: 5 },
       },
       { id: 'exec', type: 'exec.command', params: { transport: 'local', mode: 'readonly', dryRun: true, toolName: 'exec_local' } },
-      { id: 'out', type: 'sink.captions', params: { mode: 'callback', outputMode: 'write' } },
+      { id: 'out', type: 'out.speech', params: {} },
     ],
     edges: [
       { from: 'input.out', to: 'agente.in' },
       { from: 'exec.tool', to: 'agente.tools' },
-      { from: 'agente.out', to: 'out.in' },
+      { from: 'agente.out', to: 'out.in_stream' },
     ],
   };
 }

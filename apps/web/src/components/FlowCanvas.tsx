@@ -33,6 +33,7 @@ interface Props {
   running: boolean;
   models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
   apps: string[];
+  mics: { id: number; name: string }[];
   onRefreshApps: () => void;
 }
 
@@ -111,7 +112,7 @@ export function FlowCanvas(p: Props) {
     const src = p.nodes.find((n) => n.id === e.source);
     const tgt = p.nodes.find((n) => n.id === e.target);
     const isBranch = src?.data.type === 'decision.llm' && tgt?.data.type !== 'agent.tools';
-    const isAgentOut = src?.data.type === 'agent.tools' && (tgt?.data.type === 'sink.captions' || tgt?.data.type === 'sink.playback');
+    const isAgentOut = src?.data.type === 'agent.tools' && (tgt?.data.type === 'out.speech' || tgt?.data.type === 'sink.playback');
 
     // Identificação de conexões com capacidades / ferramentas do agente
     const isDecider =
@@ -268,7 +269,7 @@ export function FlowCanvas(p: Props) {
           onChange={(params) => p.onParamsChange(p.selectedId!, params)}
           onClose={() => p.onSelect(null)}
           metrics={p.metrics[p.selectedId]} events={p.events}
-          models={p.models} apps={p.apps} onRefreshApps={p.onRefreshApps}
+          models={p.models} apps={p.apps} mics={p.mics} onRefreshApps={p.onRefreshApps}
         />
       )}
     </div>
@@ -276,12 +277,13 @@ export function FlowCanvas(p: Props) {
 }
 
 // Posiciona o editor em coordenadas de TELA, ao lado do nó (direita; esquerda se não couber).
-function EditorAnchor({ nodes, selectedId, onChange, onClose, metrics, events, models, apps, onRefreshApps }: {
+function EditorAnchor({ nodes, selectedId, onChange, onClose, metrics, events, models, apps, mics, onRefreshApps }: {
   nodes: FNode[]; selectedId: string;
   onChange: (params: Record<string, unknown>) => void; onClose: () => void;
   metrics?: NodeMetrics; events: RunnerEvent[];
   models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
   apps: string[];
+  mics: { id: number; name: string }[];
   onRefreshApps: () => void;
 }) {
   const vp = useViewport();
@@ -299,7 +301,7 @@ function EditorAnchor({ nodes, selectedId, onChange, onClose, metrics, events, m
       <NodeEditor
         nodeId={selectedId} data={node.data}
         onChange={onChange} onClose={onClose} metrics={metrics} events={events}
-        models={models} apps={apps} onRefreshApps={onRefreshApps}
+        models={models} apps={apps} mics={mics} onRefreshApps={onRefreshApps}
       />
     </div>
   );

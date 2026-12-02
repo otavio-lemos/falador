@@ -34,6 +34,60 @@ while i < args.count {
     i += 1
 }
 
+// Isolador de processo: apps cujo áudio NÃO entra na captura (TTS/playback próprios).
+func resolveExcluded(_ c: SCShareableContent) -> [SCRunningApplication] {
+    return c.applications.filter { app in
+        if pidExcludes.contains(app.processID) { return true }
+        let name = app.applicationName.lowercased()
+        let bundle = app.bundleIdentifier.lowercased()
+        return nameExcludes.contains { token in name.contains(token) || bundle.contains(token) }
+    }
+}
+var excludedNow: [SCRunningApplication] = []
+
+// ── Isolador de processo (gate) ─────────────────────────────────────────────
+// afplay/ffplay (players do Falador) NUNCA aparecem no SCShareableContent
+// (medido 2026-12-01: 21 apps listados, nenhum CLI player) mas o áudio deles É
+// capturado pelo stream do display → eco/loop da própria tradução. Exclusão por
+// aplicação não resolve; o isolador monitora os PIDs dos players e, enquanto um
+// deles estiver vivo, o SCK entrega SILÊNCIO no lugar do áudio capturado.
+let gateLock = NSLock()
+var gateActive = false
+let gateNames = ["afplay", "ffplay"]  // players do Falador (regra L27: acoplamento por nome)
+
+func anyGateProcessAlive() -> Bool {
+    for name in gateNames {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-x", name]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { continue }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        if let out = String(data: data, encoding: .utf8) {
+            if !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        }
+    }
+    return false
+}
+
+func startGateMonitor() {
+    let q = DispatchQueue(label: "falador.sck.gate")
+    func tick() {
+        q.asyncAfter(deadline: .now() + 0.2) {
+            let alive = anyGateProcessAlive()
+            if alive != gateActive {
+                gateLock.lock(); gateActive = alive; gateLock.unlock()
+                log(alive ? "isolador: player próprio ativo — captura em silêncio" : "isolador: player próprio terminou — captura liberada")
+            }
+            tick()
+        }
+    }
+    tick()
+}
+
 func log(_ s: String) {
     FileHandle.standardError.write(("[capture-sck] " + s + "\n").data(using: .utf8)!)
 }
@@ -57,13 +111,18 @@ final class AudioOut: NSObject, SCStreamOutput {
             let ch = max(1, Int(buf.mNumberChannels))
             let n = Int(buf.mDataByteSize) / 4  // SCK entrega Float32
             let frames = n / ch
-            let f = data.bindMemory(to: Float.self, capacity: n)
+            gateLock.lock()
+            let muted = gateActive
+            gateLock.unlock()
             var pcm = [Int16](repeating: 0, count: frames)
-            for j in 0..<frames {
-                var acc: Float = 0
-                for c in 0..<ch { acc += f[j * ch + c] }
-                let v = max(-1.0, min(1.0, acc / Float(ch)))
-                pcm[j] = Int16(v * 32767)
+            if !muted {
+                let f = data.bindMemory(to: Float.self, capacity: n)
+                for j in 0..<frames {
+                    var acc: Float = 0
+                    for c in 0..<ch { acc += f[j * ch + c] }
+                    let v = max(-1.0, min(1.0, acc / Float(ch)))
+                    pcm[j] = Int16(v * 32767)
+                }
             }
             pcm.withUnsafeBufferPointer { out.write(Data(buffer: $0)) }
         }
@@ -141,18 +200,18 @@ for attempt in 1...30 {
         continue
     }
     let display = c.displays.first!
+    // Isolador de processo: resolve excludeNames AGORA e RE-RESOLVE periodicamente
+    // enquanto o stream vive (ver monitorExcludes abaixo). O ffplay/afplay do TTS é
+    // efêmero — nasce e morre por frase — então resolver só na montagem não basta:
+    // um player que nasceu DEPOIS da montagem (caso normal: 1ª fala vem depois do
+    // start da captura) escaparia do filtro e o áudio da própria tradução voltaria
+    // pela captura (loop de eco medido em 2026-12-01, logs/web.log 15:00–15:05).
     if appName.isEmpty {
-        // Resolve excludeNames AQUI, no momento do filtro — pega TODOS os processos vivos agora (inclui ffplay que nasceu depois do start)
-        let excluded = c.applications.filter { app in
-            if pidExcludes.contains(app.processID) { return true }
-            let name = app.applicationName.lowercased()
-            let bundle = app.bundleIdentifier.lowercased()
-            return nameExcludes.contains { token in name.contains(token) || bundle.contains(token) }
+        excludedNow = resolveExcluded(c)
+        if !excludedNow.isEmpty {
+            log("ignorando áudio próprio: \(excludedNow.map { "\($0.applicationName)(\($0.processID))" }.joined(separator: ","))")
         }
-        if !excluded.isEmpty {
-            log("ignorando áudio próprio: \(excluded.map { "\($0.applicationName)(\($0.processID))" }.joined(separator: ","))")
-        }
-        filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+        filter = SCContentFilter(display: display, excludingApplications: excludedNow, exceptingWindows: [])
         break
     }
     let apps = c.applications.filter {
@@ -190,6 +249,36 @@ do {
             log("falha assíncrona ao iniciar captura: \(err.localizedDescription) — permissão de Gravação de Tela?")
             exit(4)
         }
+    }
+    // Monitor do isolador (só no modo TODOS): a cada 2 s re-lista os apps e, se o
+    // conjunto de processos excluídos mudou (ffplay nasceu/morreu), re-monta o filtro.
+    // SCStream.updateContentFilter aplica sem reiniciar a captura.
+    if appName.isEmpty {
+        let excludedPids = { (apps: [SCRunningApplication]) in Set(apps.map { $0.processID }) }
+        var current = excludedPids(excludedNow)
+        let q = DispatchQueue(label: "falador.sck.excludes")
+        func tick() {
+            q.asyncAfter(deadline: .now() + 2.0) {
+                SCShareableContent.getWithCompletionHandler { c, e in
+                    guard e == nil, let c = c, !c.displays.isEmpty else { tick(); return }
+                    let next = resolveExcluded(c)
+                    if excludedPids(next) != current {
+                        let f = SCContentFilter(display: c.displays.first!, excludingApplications: next, exceptingWindows: [])
+                        stream.updateContentFilter(f)
+                        current = excludedPids(next)
+                        log("isolador atualizado: \(next.isEmpty ? "nenhum" : next.map { "\($0.applicationName)(\($0.processID))" }.joined(separator: ","))")
+                    }
+                    tick()
+                }
+            }
+        }
+        tick()
+    } else {
+        // App específico selecionado: SCContentFilter(including:[app]) já isola só o app
+        // alvo e não captura o ffplay — não ativar gate de silêncio.
+    }
+    if appName.isEmpty {
+        startGateMonitor()
     }
     log("PRONTO app=\(appName.isEmpty ? "TODOS" : appName) rate=\(rate) — stdout s16le mono")
     signal(SIGTERM) { _ in exit(0) }
