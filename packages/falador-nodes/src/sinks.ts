@@ -170,7 +170,7 @@ export const outSpeech: NodeTypeDef = {
       let bytes = 0;
       let captioned = false;
       try {
-        if (activeChild && (activeChildSr !== sr || !activeChild.stdin || activeChild.stdin.destroyed || activeChild.exitCode !== null)) {
+        if (activeChild && (activeChildSr !== sr || !activeChild.stdin || activeChild.stdin.destroyed || activeChild.stdin.writableEnded || activeChild.exitCode !== null)) {
           const old = activeChild;
           const oldExit = activeChildExit;
           activeChild = null;

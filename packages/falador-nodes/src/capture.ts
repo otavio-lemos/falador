@@ -132,7 +132,11 @@ export const captureInput: NodeTypeDef = {
           (!existsSync(sckPath) || (existsSync(swiftPath) && statSync(swiftPath).mtimeMs > statSync(sckPath).mtimeMs));
         if (needsBuild) {
           ctx.log('info', 'compilando capture-sck.swift…');
-          await promisify(execFile)('swiftc', ['-O', swiftPath, '-o', sckPath]);
+          const infoPlistPath = `${sckPath}-info.plist`;
+          const swiftArgs = existsSync(infoPlistPath)
+            ? ['-O', swiftPath, '-o', sckPath, '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', infoPlistPath]
+            : ['-O', swiftPath, '-o', sckPath];
+          await promisify(execFile)('swiftc', swiftArgs);
         }
         const rawInput = input.trim();
         const sckApp = rawInput.replace(/^:/, '').trim();
