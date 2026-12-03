@@ -12,7 +12,7 @@
 |---|---|---|---|
 | **8080** | `omlx-server` (brew, Apache-2.0) | LLM texto, OpenAI-compat (SSE) + `/v1/systemone` | `LFM3-Omni-2B-MLX-8bit` / `LFM3-1.7B-MLX-4bit` / `d1-2B-MLX-4bit` |
 | **8090** | `python -m mlx_audio.server` | ASR **streaming** OpenAI Realtime subset (`/v1/realtime`) | `nemotron-3.5-asr-streaming-0.6b` (40 idiomas, auto-detect EN/PT; Voxtral-4B também suportado) |
-| **8091** | `services/sts-sidecar.py` (nosso) | `POST /tts` (WAV) + `POST /tts-stream` (PCM por frame) + `POST /asr-translate` (tradução nativa por janela, `role:"system"`) | `Kokoro-82M-bf16` (padrão do `faladorctl`); `LFM3-Audio-2B-MLX-8bit` via `FALADOR_TTS_MODEL=<snapshot>` |
+| **8091** | `services/sts-sidecar.py` (nosso) | `POST /tts` (WAV) + `POST /tts-stream` (PCM por frame) + `GET /voices` (timbres e idiomas do modelo) + `GET /health` + `POST /asr-translate` (tradução nativa por janela, `role:"system"`) | `Kokoro-82M-bf16` (padrão do `faladorctl`); `LFM3-Audio-2B-MLX-8bit`, `Qwen3-TTS-...-CustomVoice` via `FALADOR_TTS_MODEL=<snapshot>` |
 | **8092** | `services/omni-sidecar.py` (nosso) | mesmos endpoints do 8091 (`/tts`, `/tts-stream`, `/asr-translate` via `stream_slots` `generation_mode="text"`) | `LFM3-Omni-2B-MLX-8bit` |
 | **8787** | `apps/web-server.mjs` (nosso, zero-dep) | UI web + host: catálogo, flows, run NDJSON/SSE, gates | — (spawn do runner) |
 
@@ -81,6 +81,23 @@ cd "$(git rev-parse --show-toplevel)"
 
 Espera ~1,5–1,8 s de carga e imprime `[sts-sidecar] PRONTO`.
 
+**Voz, idioma e prompt (ADR-014)** — o sidecar resolve tudo por modelo; nenhum argumento de voz sai inválido:
+
+```bash
+curl -s http://127.0.0.1:8091/voices
+# {"model": "...", "backend": "tts",
+#  "voices": ["serena","vivian","uncle_fu","ryan","aiden","ono_anna","sohee","eric","dylan"],
+#  "languages": ["chinese","english",..."portuguese",...]}
+
+curl -s "http://127.0.0.1:8787/api/sidecar/voices?url=http://127.0.0.1:8091"   # mesmo conteúdo via host (loopback-only)
+```
+
+- `voice` pode ser **nome real** (`ryan`) ou **gênero** (`male`/`female`): o gênero vira timbre real, preferindo o nativo do idioma (ver `tts-dictionary.ts`).
+- `language` é validado contra os idiomas do modelo; fora da lista → `auto` **com aviso** no log.
+- O **prompt** (`instruct`) é gerado a partir do idioma — trocar a língua no Runner troca o prompt.
+- Sampling padrão **greedy** (`temperature 0`/`top_k 1`) = voz idêntica em toda frase; o corpo pode sobrescrever `temperature`/`top_k`.
+- O log de cada fala mostra: `POST /tts-stream 200 (...) lang= voice= speed= temp= top_k= bytes= prompt='...'`.
+
 **4) Host web + UI (:8787)**
 
 ```bash
@@ -136,11 +153,28 @@ EOF
 
 | Flow | O que é |
 |---|---|
-| `entrevista.json` | **Entrevista técnica (ADR-005/006):** captura SCK → ASR streaming → `turn.detector` (`d1`, systemone) → assistente LLM → votação `d1` auto/humano → sugestão na tela (auto) ou card editável (humano) |
-| `tradutor.json` | **Tradução contínua em pipeline:** captura SCK (`Google Chrome`) → ASR Nemotron (`:8090`, EN/PT auto) → `translate.llm.omlx` (`LFM3-1.7B` no `:8080`, prompt SFT oficial + sourceLanguage) → Output (`write` padrão; `speak` via `:8091`) |
-| `tradutor-omni.json` | **Tradução nativa ponta-a-ponta com Omni:** captura SCK (`Google Chrome`) → `asr.realtime.translate` (`LFM3-Omni-2B` no `:8092`, `flushSec: 6`, `role:"system"` + `generation_mode:"text"`) → Output (`write` padrão; `speak` via `:8092`) |
-| `especialista-ti.json` | **Ops / SRE auditado (ADR-007/012):** entrevista inicial (`ask_user`) → plano verificável (`update_plan`) → `agent.tools` + SSH persistente (`exec.command`) + RAG BM25 + avaliador independente `validateGoal` |
-| `agente-workflows.json` | **Agente Especialista em Workflows (chat-only):** `capture.ffmpeg` (`chat`) → `agent.tools` com `tool.workflow` (valida/salva workflows e auto-atualiza o `AGENTS.md`) + `tool.web_search` → legendas |
+| `entrevista.json` | **Entrevista técnica (ADR-005/006):** captura SCK → ASR streaming (`:8090`) → `turn.detector` (`d1`, systemone, `:8080`) → assistente LLM (`:8080`) → votação `d1` auto/humano → sugestão na tela (auto) ou card editável (humano); fala via `out.speech` (`:8091/:8092`) |
+| `transcript.json` | Só transcrição: captura SCK → `asr.transcript` (**`:8090`**) |
+| `transcript-translate.json` | Transcrição + tradução: captura → `asr.transcript` (**`:8090`**) → `translate.llm` (**`:8080`**) |
+| `transcript-translate-speech.json` | Transcrição + tradução + fala: `:8090` → `:8080` → `out.speech` (**`:8091`**, `model=Kokoro-82M-bf16`, `lang=English`) |
+| `transcript-translate-speech-fast.json` | Idem, com o loop de fala mais curto (`lang=Portuguese`) |
+| **`full-translate-omlx.json`** | **Tudo num servidor só: `capture` → `full.translate.omlx` (STT + tradução + TTS na `:8080`). Não usa 8090/8091/8092.** No Runner aparece como **STT · Translate · TTS** (2026-12-02) |
+| `especialista-ti.json` | **Ops / SRE auditado (ADR-007/012):** entrevista inicial (`ask_user`) → plano verificável (`update_plan`) → `agent.tools` + SSH persistente (`exec.command`) + RAG BM25 + avaliador independente `validateGoal`; fala via `out.speech` (`:8091/:8092`) |
+| `agente-workflows.json` | **Agente Especialista em Workflows (chat-only):** `capture` (`chat`) → `agent.tools` com `tool.workflow` (valida/salva workflows e auto-atualiza o `AGENTS.md`) + `tool.web_search` → `out.speech` (`:8091/:8092`) |
+
+### 4c. Quem precisa de qual porta (mapa rápido)
+
+| Serviço | Porta | Fluxos que dependem dele |
+|---|---|---|
+| `omlx` (STT+Trad+TTS+LLM) | **8080** | `full-translate-omlx`, `transcript-translate*` (tradução), `entrevista`, `especialista-ti`, `agente-workflows` |
+| `mlx_audio.server` (ASR) | **8090** | `transcript`, `transcript-translate*`, `entrevista`, `especialista-ti`, `agente-workflows` |
+| `sts-sidecar` (TTS) | **8091** | qualquer `out.speech`/`tts.sts` com `ttsUrl: http://127.0.0.1:8091` |
+| `omni-sidecar` (TTS/ASR Omni) | **8092** | `out.speech`/`tts.sts` apontando para `:8092` |
+| host web + UI | **8787** | todos (é a tela e o spawn do runner) |
+
+> `out.speech` **valida** o `model` do nó contra o `GET /health` do sidecar: se o modelo carregado divergir, o nó falha no start (`sidecar está com modelo X em vez de Y`, sem fallback). Para trocar de modelo, troque os dois (nó **e** `FALADOR_TTS_MODEL`).
+>
+> `.web-run.tmp.json` **não é pipeline**: é o retrato do último run iniciado na tela (gitignored, sobrescrito a cada "Iniciar").
 
 > Captura nos flows: `backend: 'sck'`, `input: ''` — **escolha o app da call** no Inspector (Teams, zoom.us, Google Chrome…). SCK ouve SÓ esse app; precisa de permissão de Gravação de Tela (Ajustes → Privacidade e Segurança).
 

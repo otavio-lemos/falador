@@ -1,6 +1,6 @@
 # Status dos ADRs — o que está implementado, o que falta, qual é a prova
 
-> Atualizado em **2026-11-27**. Fontes: código no repo, suítes de teste e `AGENTS.md` §4/§6. Quando este quadro divergir do código, o código vence — e este arquivo deve ser corrigido.
+> Atualizado em **2026-12-03**. Fontes: código no repo, suítes de teste e `AGENTS.md` §4/§6. Quando este quadro divergir do código, o código vence — e este arquivo deve ser corrigido.
 
 Legenda: ✅ implementado e verificado por teste/medição · 🟡 implementado, falta verificação no ambiente real · ⬜ não implementado / histórico.
 
@@ -17,7 +17,8 @@ Legenda: ✅ implementado e verificado por teste/medição · 🟡 implementado,
 | 009 captura voz/chat + mic | 🟡 | Aplicações (SCK) vs Microfone (PortAudio) no mesmo nó; `/api/mics`; botão voz↔chat; `input.chat` no flow de entrevista | E2E com fala real/TCC/eco; Playwright (binário ausente); SCK `.microphone` | [`ADR-009...`](ADR-009-captura-entrada-dupla.md), [`input-modes-test-plan.md`](../input-modes-test-plan.md), `packages/falador-nodes/test/capture-input-modes.test.ts` |
 | 011 output unificado | 🟡 | `sink.captions` com `Escrever`/`Falar`, TTS+playback no próprio nó; instâncias por componente; `isDefault` | E2E ao vivo com TTS/fala real no browser | [`ADR-011...`](ADR-011-output-unificado-e-instancias.md), `AGENTS.md` §6 |
 | 012 assistente TI auditado | 🟡 | Trilha única por run, `validateGoal` fail-closed, plano verificável, d1, validador pós-run | E2E ao vivo com modelo real no browser | [`ADR-012...`](ADR-012-assistente-ti-auditado.md), `AGENTS.md` §6 |
-| 013 fala em streaming | 🟡 | `/tts-stream` nos dois sidecars (PCM s16le 24 kHz por 4 frames) + `sink.captions` tocando com `ffplay` em paralelo; SCK exclui `ffplay` | **1º som audível** (ffplay bufferiza) e E2E em conferência real | [`ADR-013...`](ADR-013-fala-em-streaming.md), `AGENTS.md` §4/§6, `packages/falador-nodes/test/sinks-and-capture.test.ts` |
+| 013 fala em streaming | 🟡 | `/tts-stream` nos dois sidecars (PCM s16le 24 kHz por 4 frames) + `sink.captions` tocando com `ffplay` em paralelo; SCK exclui `ffplay` | **1o som audível** (ffplay bufferiza) e E2E em conferência real | [`ADR-013...`](ADR-013-fala-em-streaming.md), `AGENTS.md` §4/§6, `packages/falador-nodes/test/sinks-and-capture.test.ts` |
+| 014 TTS voz/idioma/prompt | 🟡 | Voz e idioma REAIS por família (`tts-dictionary.ts` no nó e na UI), `GET /voices` + `/api/sidecar/voices`, prompt automático da língua, greedy (`temp 0/top_k 1`) = voz idêntica por frase | E2E ao vivo na UI após restart; ganho real do `instruct` no sotaque; latência de modelo **clonável** | [`ADR-014...`](ADR-014-tts-voz-idioma-prompt-por-modelo.md), `services/test_sts_sidecar.py` (4/4), `packages/falador-nodes/test/full-translate-omlx.test.ts` (8/8), `AGENTS.md` §4 |
 | F0 POC protocolo | ✅ fechada | Gates G1 (captura), G2, G3 (streaming, com modificação) | — | [`F0-poc-protocolo.md`](F0-poc-protocolo.md), [`research/F0-resultados.md`](research/F0-resultados.md) |
 | Spec v1.1 do motor | ✅ | Validação V0–V7, backpressure, cancel por seq/porta, ciclo de vida de `start()`, `stopWhenSourcesDone` | — | [`spec-falador-graph.md`](spec-falador-graph.md), `packages/falador-graph/test/` (41 testes, `spec.ts` 100% linhas) |
 
