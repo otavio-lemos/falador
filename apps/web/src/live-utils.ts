@@ -2,6 +2,7 @@
 // classifica os sinks de legenda em transcrição (alimentado pelo ASR) vs sugestão.
 import type { Flow, ContextDoc } from './api';
 import { accentOf, isOmniModel, runtimePortOfNode, shortNodeName } from './data';
+import { voiceOptionsForTtsModel } from '../../../packages/falador-nodes/src/tts-dictionary';
 
 export interface Stage {
   key: string;
@@ -42,6 +43,8 @@ export interface Stage {
   quaternaryValue?: string;
   quaternaryLabel?: string;
   secondaryLabel?: string;
+  /** URL do sidecar de voz cujos speakers reais devem popular o dropdown de voz. */
+  voiceUrl?: string;
   /** Modo do nó asr.transcript (stream/full), quando o stage representa o modelo dele. */
   mode?: string;
 }
@@ -67,6 +70,35 @@ export const FULL_STAGE_ACCENT: Record<FullStage, string> = {
   tts: accentOf('out.speech'),
 };
 export const FULL_STAGE_ORDER: FullStage[] = ['stt', 'translate', 'tts'];
+
+/** Nome legível (PT) de um idioma — aceita 'portuguese' ou 'Portuguese'. */
+export function labelForLanguage(id: string): string {
+  const key = Object.keys(LANG_OPTION_LABELS).find((k) => k.toLowerCase() === (id ?? '').toLowerCase());
+  if (key) return LANG_OPTION_LABELS[key];
+  const clean = (id ?? '').trim();
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : clean;
+}
+
+/** Id canônico usado nos params ('Portuguese') a partir da chave do modelo ('portuguese'). */
+export function canonicalLanguageId(id: string): string {
+  const key = Object.keys(LANG_OPTION_LABELS).find((k) => k.toLowerCase() === (id ?? '').toLowerCase());
+  if (key) return key;
+  const clean = (id ?? '').trim();
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : clean;
+}
+
+/** Idiomas do modelo TTS do sidecar → itens de dropdown ('Portuguese' / 'Português'). */
+export function sidecarLanguageItems(languages: string[]): { id: string; label: string }[] {
+  const seen = new Set<string>();
+  const out: { id: string; label: string }[] = [];
+  for (const l of languages) {
+    const id = canonicalLanguageId(l);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label: labelForLanguage(l) });
+  }
+  return out;
+}
 
 /** Nome exibido do estágio com o número da instância do nó (ex.: 'STT 1', 'Translate 1', 'TTS 1'). */
 export function fullStageLabel(stage: FullStage, number: number): string {
@@ -161,6 +193,8 @@ export function supportedLanguagesForModel(modelId: string, includeDisable = tru
   return includeDisable ? [{ id: '', label: '— (desabilitado)' }, ...list] : list;
 }
 
+// Opções de voz do MESMO dicionário do nó (tts-dictionary.ts): Kokoro mantém a
+// lista curada; Qwen3-TTS ganha os 9 speakers reais; o resto fica em female/male.
 export function voiceOptionsForModel(modelId: string): { id: string; label: string }[] {
   if (/kokoro/i.test(modelId || '')) {
     return [
@@ -175,6 +209,9 @@ export function voiceOptionsForModel(modelId: string): { id: string; label: stri
       { id: 'female', label: 'Female' },
       { id: 'male', label: 'Male' },
     ];
+  }
+  if (/qwen.*tts/i.test(modelId || '')) {
+    return voiceOptionsForTtsModel(modelId);
   }
   return [
     { id: 'female', label: 'Female' },
@@ -313,6 +350,8 @@ export function deriveStages(flow: Flow): Stage[] {
         quaternaryKind: 'playback-rate',
         quaternaryValue: String(speechRate),
         quaternaryLabel: 'Velocidade',
+        // Sidecar de voz (:8091/:8092): os speakers reais vêm de GET /voices.
+        voiceUrl: String(p.ttsUrl ?? '').trim() || undefined,
       });
     } else if (n.type === 'sink.playback') {
       out.push({

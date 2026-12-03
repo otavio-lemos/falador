@@ -50,6 +50,64 @@ from sidecar_common import (
 MODEL = None
 MODEL_PATH = None
 BACKEND = "lfm3"
+# Speakers nativos do modelo (Qwen3-TTS CustomVoice, Kokoro, ...). Fonte da lista
+# obrigatória de voz: nenhuma requisição sai sem um speaker válido.
+SUPPORTED_VOICES: list[str] = []
+# Idiomas que o MODELO fala (get_supported_languages()). Fora desta lista o idioma
+# pedido é substituído por 'auto' com aviso — nunca degrada em silêncio.
+SUPPORTED_LANGUAGES: list[str] = []
+# Vozes/idiomas já avisados (evita repetir o aviso a cada cláusula falada).
+_VOICE_WARNED: set[str] = set()
+_LANG_WARNED: set[str] = set()
+
+# Timbre → idioma NATIVO (model card Qwen3-TTS-12Hz-*-CustomVoice, tabela "Native language").
+# Usado só para (a) preferir timbre nativo do idioma pedido e (b) montar o PROMPT automático.
+QWEN3_TTS_SPEAKER_LANG: dict[str, str] = {
+    "vivian": "chinese",
+    "serena": "chinese",
+    "uncle_fu": "chinese",
+    "dylan": "chinese",
+    "eric": "chinese",
+    "ryan": "english",
+    "aiden": "english",
+    "ono_anna": "japanese",
+    "sohee": "korean",
+}
+# Nome legível por idioma (para o prompt e para o log).
+_LANG_DISPLAY: dict[str, str] = {
+    "chinese": "Chinese",
+    "english": "English",
+    "german": "German",
+    "italian": "Italian",
+    "portuguese": "Portuguese",
+    "spanish": "Spanish",
+    "japanese": "Japanese",
+    "korean": "Korean",
+    "french": "French",
+    "russian": "Russian",
+    "beijing_dialect": "Beijing dialect",
+    "sichuan_dialect": "Sichuan dialect",
+}
+# Nomes/etiquetas que a UI manda → chave do modelo.
+_LANG_ALIASES: dict[str, str] = {
+    "pt": "portuguese",
+    "pt-br": "portuguese",
+    "pt-pt": "portuguese",
+    "português": "portuguese",
+    "portugues": "portuguese",
+    "en": "english",
+    "en-us": "english",
+    "en-gb": "english",
+    "es": "spanish",
+    "fr": "french",
+    "de": "german",
+    "it": "italian",
+    "ru": "russian",
+    "ja": "japanese",
+    "ko": "korean",
+    "zh": "chinese",
+    "mandarin": "chinese",
+}
 # Contrato do PCM que sai do /tts-stream (X-Sample-Rate). O nó out.speech toca
 # nesse rate; modelos cujo sample rate diverge são reamostrados em _pcm16_chunks.
 SAMPLE_RATE = 24000
@@ -117,33 +175,196 @@ def _normalize_kokoro_voice(voice: str, language: str) -> str:
     return defaults.get(lang_code, "am_adam" if is_male else "af_heart")
 
 
-def _pcm16_chunks(text, language, voice, speed=1.0):
+def _is_kokoro() -> bool:
+    return "kokoro" in (MODEL_PATH or "").lower()
+
+
+def _load_supported_voices() -> None:
+    """Descobre os speakers do modelo carregado (mlx_audio ou diretório voices/)."""
+    global SUPPORTED_VOICES
+    get_spk = getattr(MODEL, "get_supported_speakers", None)
+    if callable(get_spk):
+        try:
+            spk = [str(s).strip() for s in (get_spk() or []) if str(s).strip()]
+        except Exception:
+            spk = []
+        if spk:
+            SUPPORTED_VOICES = spk
+            return
+    from pathlib import Path
+
+    voices_dir = Path(MODEL_PATH or "") / "voices"
+    if voices_dir.is_dir():
+        SUPPORTED_VOICES = sorted(
+            f.stem for f in voices_dir.iterdir() if f.suffix in (".safetensors", ".pt")
+        )
+
+
+def _load_supported_languages() -> None:
+    """Descobre os idiomas do modelo carregado (Qwen3-TTS, ...)."""
+    global SUPPORTED_LANGUAGES
+    get_langs = getattr(MODEL, "get_supported_languages", None)
+    if not callable(get_langs):
+        return
+    try:
+        langs = [str(x).strip().lower() for x in (get_langs() or []) if str(x).strip()]
+    except Exception:
+        return
+    SUPPORTED_LANGUAGES = [x for x in langs if x != "auto"]
+
+
+def _resolve_language(language: str) -> str:
+    """Idioma no formato que o MODELO entende.
+
+    Fora da lista do modelo → 'auto' (o modelo adapta pelo texto) com aviso uma vez,
+    em vez de mandar um valor que ele ignora em silêncio.
+    """
+    raw = (language or "").strip()
+    low = _LANG_ALIASES.get(raw.lower(), raw.lower())
+    if not SUPPORTED_LANGUAGES:
+        # modelo não expõe a lista: normaliza para minúsculas (os modelos comparam
+        # em minúsculas) em vez de repassar o texto cru da UI
+        return low or "auto"
+    if low in SUPPORTED_LANGUAGES:
+        return low
+    if low in ("", "auto"):
+        return "auto"
+    if low not in _LANG_WARNED:
+        _LANG_WARNED.add(low)
+        print(
+            f"[sts-sidecar] idioma '{raw}' não é falado por este modelo; "
+            f"usando 'auto' (idiomas: {', '.join(SUPPORTED_LANGUAGES)})",
+            flush=True,
+        )
+    return "auto"
+
+
+def _auto_instruct(language: str, speaker: str) -> str:
+    """PROMPT automático do idioma da fala.
+
+    Muda JUNTO com a língua escolhida no Runner: o nó manda o idioma e o sidecar monta
+    a instrução (idioma + sotaque) para o modelo — o dono não precisa editar prompt.
+    """
+    lang = _resolve_language(language)
+    if lang in ("", "auto"):
+        return ""
+    name = _LANG_DISPLAY.get(lang, lang.capitalize())
+    parts = [f"Speak in {name} with a natural {name} accent."]
+    native = QWEN3_TTS_SPEAKER_LANG.get((speaker or "").lower())
+    if native and native != lang:
+        # O timbre escolhido não é nativo deste idioma (ex.: serena/chinês falando português):
+        # deixa explícito para o modelo não arrastar o sotaque nativo.
+        parts.append(
+            f"The voice's native language is {_LANG_DISPLAY.get(native, native)}; "
+            f"keep a clear {name} pronunciation."
+        )
+    return " ".join(parts)
+
+
+# Gênero de cada timbre (model card Qwen3-TTS-12Hz-*-CustomVoice). Necessário porque a UI
+# e os fluxos antigos mandam 'male'/'female' em vez do nome.
+_SPEAKER_GENDER: dict[str, str] = {
+    "vivian": "female",
+    "serena": "female",
+    "ono_anna": "female",
+    "sohee": "female",
+    "uncle_fu": "male",
+    "ryan": "male",
+    "aiden": "male",
+    "dylan": "male",
+    "eric": "male",
+}
+
+
+def _resolve_voice(voice: str, language: str, gender: str = "") -> str:
+    """Voz REAL do modelo — nunca vazia.
+
+    A UI manda o speaker explícito; se chegar vazio ou um gênero/valor que o modelo não
+    aceita (ex.: 'male' num Qwen3-TTS CustomVoice), escolhe um speaker válido — preferindo
+    um NATIVO do idioma pedido (Ryan/Aiden em inglês, Ono_Anna em japonês, Sohee em coreano)
+    — e loga a substituição uma vez.
+    """
+    v = (voice or "").strip()
+    if _is_kokoro():
+        return _normalize_kokoro_voice(v or "female", language)
+    if v and any(v.lower() == s.lower() for s in SUPPORTED_VOICES):
+        return v
+    if not SUPPORTED_VOICES:
+        return v
+    lang = _resolve_language(language)
+    want = (v if v.lower() in ("male", "female") else gender).lower()
+    # 1) respeita o gênero pedido  2) prefere nativo do idioma  3) depois nativo de inglês
+    # (língua latina mais próxima quando o modelo não tem timbre nativo do idioma pedido)
+    cand = [s for s in SUPPORTED_VOICES if not want or _SPEAKER_GENDER.get(s.lower()) == want] or list(SUPPORTED_VOICES)
+    natives = [s for s in cand if QWEN3_TTS_SPEAKER_LANG.get(s.lower()) == lang]
+    latin = [s for s in cand if QWEN3_TTS_SPEAKER_LANG.get(s.lower()) == "english"]
+    chosen = (natives or latin or cand)[0]
+    if v not in _VOICE_WARNED:
+        _VOICE_WARNED.add(v)
+        print(
+            f"[sts-sidecar] voz '{v or '(vazia)'}' não é um timbre deste modelo; "
+            f"usando '{chosen}' para idioma '{lang}' "
+            f"(disponíveis: {', '.join(SUPPORTED_VOICES)})",
+            flush=True,
+        )
+    return chosen
+
+
+def _tts_generate_kwargs(
+    text: str,
+    language: str,
+    voice: str,
+    speed: float,
+    stream: bool,
+    temperature: float = 0.0,
+    top_k: int = 1,
+) -> dict:
+    """kwargs de MODEL.generate para modelos mlx_audio.tts (Kokoro, Qwen3-TTS, ...).
+
+    Cada família escolhe o idioma de um jeito: Kokoro por `lang_code` de uma letra,
+    Qwen3-TTS por nome; a voz é sempre o speaker resolvido (obrigatório).
+
+    Sampling: o checkpoint do Qwen3-TTS traz `temperature 0.9 / top_k 50`, o que faz o
+    TIMBRE variar a cada frase (medido: F0 129–232 Hz no mesmo texto). Padrão aqui é
+    greedy (`temperature 0 / top_k 1`) = voz bit-a-bit igual; o corpo da requisição pode
+    sobrescrever para ter mais expressividade.
+    """
+    import inspect
+
+    gen_params = inspect.signature(MODEL.generate).parameters
+    kwargs: dict = {"text": text}
+    resolved = _resolve_voice(voice, language)
+    if "voice" in gen_params and resolved:
+        kwargs["voice"] = resolved
+    if _is_kokoro():
+        if "lang_code" in gen_params:
+            kwargs["lang_code"] = _kokoro_lang_code(language)
+        if "split_pattern" in gen_params:
+            kwargs["split_pattern"] = r"(?<=[.!?;,:])\s+" if len(text) > 80 else r"(?<=[.!?])\s+"
+    elif "lang_code" in gen_params:
+        kwargs["lang_code"] = _resolve_language(language)
+        # PROMPT automático: acompanha a língua escolhida no Runner (sotaque/timbre).
+        if "instruct" in gen_params:
+            instruct = _auto_instruct(language, resolved)
+            if instruct:
+                kwargs["instruct"] = instruct
+    if "speed" in gen_params:
+        kwargs["speed"] = speed
+    if "temperature" in gen_params:
+        kwargs["temperature"] = temperature
+    if "top_k" in gen_params:
+        kwargs["top_k"] = top_k
+    if stream and "stream" in gen_params:
+        kwargs["stream"] = True
+    if stream and "streaming_interval" in gen_params:
+        kwargs["streaming_interval"] = 0.5
+    return kwargs
+
+
+def _pcm16_chunks(text, language, voice, speed=1.0, temperature=0.0, top_k=1):
     """PCM s16le 24 kHz à medida que o modelo fala."""
     if BACKEND == "tts":
-        import inspect
-        import numpy as np
-
-        is_kokoro = "kokoro" in MODEL_PATH.lower()
-        gen_sig = inspect.signature(MODEL.generate)
-        gen_params = gen_sig.parameters
-        kwargs = {"text": text}
-        if is_kokoro:
-            kwargs["lang_code"] = _kokoro_lang_code(language)
-            kwargs["voice"] = _normalize_kokoro_voice(voice, language)
-            if "speed" in gen_params:
-                kwargs["speed"] = speed
-            if "split_pattern" in gen_params:
-                kwargs["split_pattern"] = r"(?<=[.!?;,:])\s+" if len(text) > 80 else r"(?<=[.!?])\s+"
-        else:
-            if "voice" in gen_params and voice and voice.lower() not in ("female", "male"):
-                kwargs["voice"] = voice
-            if "lang_code" in gen_params:
-                kwargs["lang_code"] = language
-            if "stream" in gen_params:
-                kwargs["stream"] = True
-            if "streaming_interval" in gen_params:
-                kwargs["streaming_interval"] = 0.5
-
+        kwargs = _tts_generate_kwargs(text, language, voice, speed, stream=True, temperature=temperature, top_k=top_k)
         for res in MODEL.generate(**kwargs):
             audio = getattr(res, "audio", None)
             if audio is None:
@@ -195,6 +416,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             body = json.dumps({"model": MODEL_PATH, "backend": BACKEND, "ready": MODEL is not None}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/voices":
+            # Speakers + idiomas REAIS do modelo — a UI usa estas listas (obrigatórias)
+            # nos dropdowns de voz e de idioma.
+            body = json.dumps(
+                {
+                    "model": MODEL_PATH,
+                    "backend": BACKEND,
+                    "voices": SUPPORTED_VOICES,
+                    "languages": SUPPORTED_LANGUAGES,
+                }
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -290,12 +527,15 @@ class Handler(BaseHTTPRequestHandler):
             voice = req.get("voice", "female")
             raw_speed = req.get("speed", 1.0)
             speed = max(0.5, min(2.0, float(1.0 if raw_speed is None else raw_speed)))
+            # Estabilidade do timbre: greedy por padrão (voz igual em toda frase).
+            temperature = float(req.get("temperature", 0.0))
+            top_k = int(req.get("top_k", 1))
             sr = SAMPLE_RATE  # contrato do /tts-stream: _pcm16_chunks já reamostra
 
             # Segura o lock pela geração inteira (como o /tts): o cliente lê o corpo
             # sem esperar a reprodução, então o wall time é o da geração (~1,2 s).
             with LOCK:
-                gen = _pcm16_chunks(text, language, voice, speed=speed)
+                gen = _pcm16_chunks(text, language, voice, speed=speed, temperature=temperature, top_k=top_k)
                 first = next(gen, None)  # erro aqui ainda vira 500
                 if first is None:
                     self._send_json(500, {"error": "sem audio gerado"})
@@ -314,14 +554,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     sent += len(chunk)
             ms = int((time.monotonic() - t0) * 1000)
-            resolved_voice = (
-                _normalize_kokoro_voice(voice, language)
-                if (BACKEND == "tts" and "kokoro" in (MODEL_PATH or "").lower())
-                else voice
-            )
+            resolved_voice = _resolve_voice(voice, language)
+            prompt = _auto_instruct(language, resolved_voice) if not _is_kokoro() else ""
             print(
-                f"[sts-sidecar] POST /tts-stream 200 ({ms}ms, 1º chunk {first_ms}ms) "
-                f"lang={language} voice={resolved_voice} speed={speed:.2f} bytes={sent}",
+                f"[sts-sidecar] POST /tts-stream 200 ({ms}ms, 1o chunk {first_ms}ms) "
+                f"lang={_resolve_language(language)} voice={resolved_voice} speed={speed:.2f} "
+                f"temp={temperature:.2f} top_k={top_k} bytes={sent}" + (f" prompt='{prompt}'" if prompt else ""),
                 flush=True,
             )
         except (BrokenPipeError, ConnectionResetError):
@@ -363,17 +601,15 @@ class Handler(BaseHTTPRequestHandler):
             sample_rate = int(req.get("sample_rate", 16000))
             raw_speed = req.get("speed", 1.0)
             speed = max(0.5, min(2.0, float(1.0 if raw_speed is None else raw_speed)))
+            temperature = float(req.get("temperature", 0.0))
+            top_k = int(req.get("top_k", 1))
 
             with LOCK:
                 if BACKEND == "tts":
-                    import inspect
-
-                    lang_code = _kokoro_lang_code(req.get("language", "English"))
-                    k_voice = _normalize_kokoro_voice(voice, req.get("language", "English"))
-                    gen_params = inspect.signature(MODEL.generate).parameters
-                    gen_kwargs = {"text": text, "voice": k_voice, "lang_code": lang_code}
-                    if "speed" in gen_params:
-                        gen_kwargs["speed"] = speed
+                    gen_kwargs = _tts_generate_kwargs(
+                        text, req.get("language", "English"), voice, speed, stream=False,
+                        temperature=temperature, top_k=top_k,
+                    )
                     chunks = []
                     sr = 24000
                     for res in MODEL.generate(**gen_kwargs):
@@ -410,7 +646,12 @@ class Handler(BaseHTTPRequestHandler):
                 w.writeframes(pcm16.tobytes())
             data = buf.getvalue()
             ms = int((time.monotonic() - t0) * 1000)
-            print(f"[sts-sidecar] POST /tts 200 ({ms}ms) lang={language} voice={voice} bytes={len(data)}", flush=True)
+            resolved_voice = _resolve_voice(voice, req.get("language", "English"))
+            print(
+                f"[sts-sidecar] POST /tts 200 ({ms}ms) lang={_resolve_language(req.get('language', 'English'))} "
+                f"voice={resolved_voice} bytes={len(data)}",
+                flush=True,
+            )
             self.send_response(200)
             self.send_header("Content-Type", "audio/wav")
             self.send_header("Content-Length", str(len(data)))
@@ -443,8 +684,20 @@ def main():
         from mlx_audio.tts.utils import load_model
 
         MODEL = load_model(Path(args.model))
+        _load_supported_voices()
+        _load_supported_languages()
+        if SUPPORTED_VOICES:
+            print(f"[sts-sidecar] vozes do modelo: {', '.join(SUPPORTED_VOICES)}", flush=True)
+        if SUPPORTED_LANGUAGES:
+            print(f"[sts-sidecar] idiomas do modelo: {', '.join(SUPPORTED_LANGUAGES)}", flush=True)
+        warm_voice = SUPPORTED_VOICES[0] if SUPPORTED_VOICES else ("af_heart" if _is_kokoro() else "")
+        warm_kwargs = {"text": "Warmup."}
+        if warm_voice:
+            warm_kwargs["voice"] = warm_voice
+        if _is_kokoro():
+            warm_kwargs["lang_code"] = "a"
         try:
-            for _ in MODEL.generate(text="Warmup.", voice="af_heart", lang_code="a"):
+            for _ in MODEL.generate(**warm_kwargs):
                 pass
         except Exception as e:
             print(f"[sts-sidecar] aviso warmup tts: {e}", flush=True)

@@ -8,9 +8,10 @@ import {
 } from '@carbon/react';
 import { Close, Renew } from '@carbon/icons-react';
 import { PARAM_HELP, type ParamDoc } from '../data';
-import { isTextModel, isAsrModel, isVoiceOutputModel, isDecisionModel, isTranslationModel, voiceOptionsForModel } from '../live-utils';
+import { isTextModel, isAsrModel, isVoiceOutputModel, isDecisionModel, isTranslationModel, voiceOptionsForModel, sidecarLanguageItems } from '../live-utils';
 import type { FaladorNodeData } from '../flow-utils';
 import type { NodeMetrics, RunnerEvent } from '../api';
+import { fetchSidecarVoices } from '../api';
 
 interface Props {
   nodeId: string;
@@ -95,6 +96,31 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
   const nodeEvents = events.filter((e) => (e as { nodeId?: string }).nodeId === nodeId).slice(-12);
   const [omlxVoices, setOmlxVoices] = useState<{ val: string; label: string }[]>([]);
   const ftoTtsModel = data.type === 'full.translate.omlx' ? String(p.ttsModel ?? '').trim() : '';
+  // Sidecar de voz (:8091/:8092): os speakers REAIS do modelo vêm de GET /voices.
+  const [sidecarVoices, setSidecarVoices] = useState<string[]>([]);
+  const [sidecarLanguages, setSidecarLanguages] = useState<string[]>([]);
+  const sidecarUrlParam = data.type === 'out.speech' ? 'ttsUrl' : data.type === 'tts.sts' ? 'url' : null;
+  const sidecarUrl = sidecarUrlParam ? String(p[sidecarUrlParam] ?? '').trim() : '';
+
+  useEffect(() => {
+    if (!sidecarUrlParam || !sidecarUrl) {
+      setSidecarVoices([]);
+      return;
+    }
+    const ctl = new AbortController();
+    fetchSidecarVoices(sidecarUrl)
+      .then(({ voices, languages }) => {
+        if (ctl.signal.aborted) return;
+        setSidecarVoices(voices);
+        setSidecarLanguages(languages);
+      })
+      .catch(() => {
+        if (ctl.signal.aborted) return;
+        setSidecarVoices([]);
+        setSidecarLanguages([]);
+      });
+    return () => ctl.abort();
+  }, [sidecarUrlParam, sidecarUrl]);
 
   useEffect(() => {
     if (data.type !== 'full.translate.omlx' || !ftoTtsModel || ftoTtsModel === '-' || ftoTtsModel === '—') {
@@ -154,6 +180,8 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
                   onChange={(v) => set(name, v)}
                   nodeModels={docs[name]?.control === 'model' ? modelsForParam(data.type, name, models, p) : []}
                   omlxVoices={data.type === 'full.translate.omlx' && name === 'voice' ? omlxVoices : undefined}
+                  sidecarVoices={sidecarUrlParam && name === 'voice' ? sidecarVoices : undefined}
+                  sidecarLanguages={sidecarUrlParam ? sidecarLanguages : undefined}
                   apps={name === 'input' && data.type.startsWith('capture.') ? apps : []}
                   mics={name === 'input' ? mics : []}
                   backendParam={String(p.backend ?? 'chat')}
@@ -196,7 +224,7 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
 }
 
 function ParamField({
-  nodeType, name, doc, value, onChange, nodeModels, omlxVoices, apps, mics, backendParam, modelParam, onRefreshApps,
+  nodeType, name, doc, value, onChange, nodeModels, omlxVoices, sidecarVoices, sidecarLanguages, apps, mics, backendParam, modelParam, onRefreshApps,
 }: {
   nodeType: string;
   name: string;
@@ -205,6 +233,8 @@ function ParamField({
   onChange: (v: unknown) => void;
   nodeModels: string[];
   omlxVoices?: { val: string; label: string }[];
+  sidecarVoices?: string[];
+  sidecarLanguages?: string[];
   apps: string[];
   mics: { id: number; name: string }[];
   backendParam: string;
@@ -285,12 +315,19 @@ function ParamField({
   }
 
   if (control === 'dropdown' && doc?.options) {
+    const isSidecarLang =
+      (nodeType === 'out.speech' && name === 'targetLanguage') || (nodeType === 'tts.sts' && name === 'language');
+    const langOpts = isSidecarLang && sidecarLanguages && sidecarLanguages.length > 0
+      ? sidecarLanguageItems(sidecarLanguages).map((l) => ({ val: l.id, label: l.label }))
+      : null;
     const baseOpts =
       name === 'voice' && nodeType === 'full.translate.omlx'
         ? (omlxVoices && omlxVoices.length > 0 ? omlxVoices : [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }])
         : name === 'voice' && (nodeType === 'out.speech' || nodeType === 'tts.sts')
-          ? voiceOptionsForModel(modelParam).map((o) => ({ val: o.id, label: o.label }))
-          : doc.options;
+          ? (sidecarVoices && sidecarVoices.length > 0
+              ? sidecarVoices.map((v) => ({ val: v, label: v }))
+              : voiceOptionsForModel(modelParam).map((o) => ({ val: o.id, label: o.label })))
+          : (langOpts ?? doc.options);
     const cur = value === undefined ? baseOpts[0].val : String(value);
     const opts = cur && !baseOpts.some((o) => o.val === cur)
       ? [{ val: cur, label: cur }, ...baseOpts]

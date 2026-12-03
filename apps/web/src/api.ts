@@ -82,6 +82,20 @@ export async function fetchOmlxVoices(model: string): Promise<string[]> {
     return [];
   }
 }
+export interface SidecarVoices { voices: string[]; languages: string[] }
+export async function fetchSidecarVoices(url: string): Promise<SidecarVoices> {
+  const trimmed = (url ?? '').trim();
+  if (!trimmed) return { voices: [], languages: [] };
+  try {
+    const r = await fetch(`/api/sidecar/voices?url=${encodeURIComponent(trimmed)}`, { cache: 'no-store' });
+    if (!r.ok) return { voices: [], languages: [] };
+    const j = (await r.json()) as { voices?: unknown; languages?: unknown };
+    const pick = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    return { voices: pick(j?.voices), languages: pick(j?.languages) };
+  } catch {
+    return { voices: [], languages: [] };
+  }
+}
 export interface MicInfo { id: number; name: string; sampleRate: number }
 export async function fetchApps(): Promise<string[]> {
   const j = await (await fetch('/api/apps')).json();

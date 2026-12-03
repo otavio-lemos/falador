@@ -6,7 +6,7 @@ import { Button, Dropdown, MultiSelect, Tab, TabList, TabPanel, TabPanels, Tabs,
 import { ChevronDown, ChevronUp, Close, Launch, TrashCan } from '@carbon/icons-react';
 import type { AuditEvent, Thought, Execution, Gate } from '../useRunner';
 import { clearLogs, fetchLogs, fetchServiceStatus, type ServiceStatusMap } from '../api';
-import { accentOf, serviceColor, serviceOfNode, shortNodeName, SHORT_NAMES, runtimePortOfNode } from '../data';
+import { accentOf, serviceColor, serviceOfNode, shortNodeName } from '../data';
 import { FULL_STAGE_ACCENT, FULL_STAGE_LABEL, FULL_STAGE_ORDER, FULL_TRANSLATE_TYPE } from '../live-utils';
 import { AuditPanel } from '../components/AuditPanel';
 import { TerminalPanel } from './TerminalPanel';
@@ -121,8 +121,9 @@ interface LogsPanelProps {
   thoughtsOn?: boolean;
   thoughts?: Thought[];
   onToggleThoughts?: (next: boolean) => void;
-  enabledNodes?: Set<string>;
-  onToggleNode?: (nodeId: string) => void;
+  /** Chaves de componente escondidas na tela (nodeId ou nodeId#stage do nó unificado). */
+  hiddenComponents?: Set<string>;
+  onToggleComponent?: (key: string) => void;
   resetSignal?: number;
   hasAgent?: boolean;
   onOpenConsole?: () => void;
@@ -150,8 +151,8 @@ export function LogsPanel({
   thoughtsOn = false,
   thoughts = [],
   onToggleThoughts,
-  enabledNodes,
-  onToggleNode,
+  hiddenComponents,
+  onToggleComponent,
   resetSignal = 0,
   hasAgent = false,
   onOpenConsole,
@@ -594,7 +595,7 @@ export function LogsPanel({
             )}
           </div>
         )}
-        {!forceService && onToggleNode && flowNodes && flowNodes.filter(n => n.enabled !== false).length > 0 && (
+        {!forceService && onToggleComponent && flowNodes && flowNodes.filter(n => n.enabled !== false).length > 0 && (
           <div className="thoughts-wrap" ref={exibirRef} style={{ position: 'relative' }}>
             <Button
               kind={showExibir ? 'primary' : 'tertiary'}
@@ -607,19 +608,14 @@ export function LogsPanel({
             </Button>
             {showExibir && (
               <div className="thoughts-menu" role="region" aria-label="Exibir nós" style={{ minWidth: 220 }}>
-                <div className="thoughts-menu-head">Nós visíveis</div>
-                {flowNodes.filter(n => n.enabled !== false).map((n) => {
-                  const color = accentOf(n.type);
-                  const port = runtimePortOfNode(n.type, n.params);
-                  const shortName = (SHORT_NAMES as Record<string, string>)[n.type] ?? n.type;
-                  const label = `${shortName} · ${port}`;
-                  const checked = !enabledNodes || enabledNodes.size === 0 || enabledNodes.has(n.id);
-                  return (
-                    <label key={n.id} className="exibir-node-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', cursor: 'pointer', userSelect: 'none' }}>
+                <div className="thoughts-menu-head">Componentes visíveis</div>
+                {flowNodes.filter(n => n.enabled !== false).flatMap((n) => {
+                  const row = (key: string, label: string, color: string) => (
+                    <label key={key} className="exibir-node-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', cursor: 'pointer', userSelect: 'none' }}>
                       <input
                         type="checkbox"
-                        checked={checked}
-                        onChange={() => onToggleNode(n.id)}
+                        checked={!hiddenComponents || !hiddenComponents.has(key)}
+                        onChange={() => onToggleComponent?.(key)}
                         style={{ accentColor: color }}
                       />
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -629,6 +625,12 @@ export function LogsPanel({
                       </span>
                     </label>
                   );
+                  // Um item por componente: Input, STT, Translate, TTS... — o log segue por serviço.
+                  if (n.type === FULL_TRANSLATE_TYPE) {
+                    return FULL_STAGE_ORDER.map((st) =>
+                      row(`${n.id}#${st}`, FULL_STAGE_LABEL[st], FULL_STAGE_ACCENT[st]));
+                  }
+                  return [row(n.id, shortNodeName(n.type, n.id, n.params), accentOf(n.type))];
                 })}
               </div>
             )}

@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import type { ControlMsg, NodeCtx, NodeRuntime, NodeTypeDef } from '../../falador-graph/src/index.ts';
 import { omlxAuthHeaders, payloadText, postSse } from './sse.ts';
 import { inheritTrace } from './trace.ts';
+import { resolveTtsSpeaker, ttsLanguagesOf, voiceOptionsForTtsModel, QWEN3_TTS_SPEAKERS } from './tts-dictionary.ts';
 import {
   computeAgreement,
   detectSourceLanguage,
@@ -32,17 +33,6 @@ const DEFAULT_MAX_QUEUE = 4;
 const DEFAULT_SAMPLE_RATE = 24000;
 const PRE_READY_MAX_MS = 1200;
 const PRE_READY_MAX_BYTES = 38400; // 1200 ms * 16000 Hz * 2 bytes
-
-const KOKORO_VOICES: Record<string, { male: string; female: string }> = {
-  pt: { male: 'pm_alex', female: 'pf_dora' },
-  en: { male: 'am_adam', female: 'af_heart' },
-  es: { male: 'em_alex', female: 'ef_dora' },
-  fr: { male: 'ff_siwis', female: 'ff_siwis' },
-  it: { male: 'im_nicola', female: 'if_sara' },
-  ja: { male: 'jm_kumo', female: 'jf_alpha' },
-  zh: { male: 'zm_yunjian', female: 'zf_xiaobei' },
-  hi: { male: 'hm_omega', female: 'hf_alpha' },
-};
 
 // Idiomas de fala do LFM3-Audio/LFM3-Omni no oMLX (`engine/lfm3_speech.py: LANGUAGES`).
 // Fora desta lista o servidor responde 500 (ValueError), então o campo é omitido.
@@ -76,6 +66,8 @@ export function encodeTtsLanguage(ttsModel: string, language: string): string {
   if (!raw) return '';
   const iso = toIsoLangCode(raw).toLowerCase().split(/[-_]/)[0];
   if (/kokoro/i.test(ttsModel)) return KOKORO_LANG_CODES[iso] ?? '';
+  // Qwen3-TTS: idioma por nome completo em minúsculo (codec_language_id)
+  if (/qwen.*tts/i.test(ttsModel)) return raw.trim().toLowerCase();
   if (/lfm3|lfm.*(?:audio|omni)/i.test(ttsModel)) return LFM3_SPEECH_LANGS[iso] ? iso : '';
   if (/macos-?say/i.test(ttsModel)) return MACOS_SAY_LOCALES[iso] ?? '';
   return '';
@@ -87,15 +79,12 @@ export function toWsRealtimeUrl(baseUrl: string): string {
   return `${wsBase}/v1/audio/transcriptions/realtime`;
 }
 
-export function resolveKokoroVoice(ttsModel: string, voice: string, targetLanguage: string): string {
-  const cleanVoice = voice.trim();
-  if (!/kokoro/i.test(ttsModel)) return cleanVoice || DEFAULT_VOICE;
-  const low = cleanVoice.toLowerCase();
-  if (low !== 'male' && low !== 'female') return cleanVoice;
-  const iso = toIsoLangCode(targetLanguage).toLowerCase().split(/[-_]/)[0];
-  const table = KOKORO_VOICES[iso] ?? KOKORO_VOICES.en;
-  return table[low];
-}
+/**
+ * Voz REAL do modelo TTS (dicionário tts-dictionary.ts): 'male'/'female' nunca
+ * vão para o servidor — viram speaker válido, preferindo nativo do idioma.
+ * Alias histórico (Kokoro) aponta para a mesma função.
+ */
+export { resolveTtsSpeaker, resolveTtsSpeaker as resolveKokoroVoice };
 
 export function parseWavHeaderSampleRate(header: Uint8Array, fallback = DEFAULT_SAMPLE_RATE): number {
   if (header.byteLength < 44) return fallback;
@@ -191,7 +180,14 @@ export const fullTranslateOmlx: NodeTypeDef = {
     // Cada modelo tem o seu formato de idioma; `''` = omite (default do servidor).
     const encodedTtsLanguage = encodeTtsLanguage(rawTtsModel, ttsLanguage);
     const rawVoice = String(ctx.params.voice ?? DEFAULT_VOICE).trim() || DEFAULT_VOICE;
-    const resolvedVoice = resolveKokoroVoice(rawTtsModel, rawVoice, ttsLanguage);
+    const resolvedVoice = resolveTtsSpeaker(rawTtsModel, rawVoice, ttsLanguage);
+    if (ttsEnabled && resolvedVoice.toLowerCase() !== rawVoice.toLowerCase()) {
+      ctx.log(
+        'warn',
+        `full.translate.omlx: voz '${rawVoice}' não é timbre de ${rawTtsModel}; ` +
+          `usando '${resolvedVoice}' (idioma ${ttsLanguage})`,
+      );
+    }
     const ttsSpeed = (ctx.params.ttsSpeed as number | undefined) ?? DEFAULT_TTS_SPEED;
     const isKokoro = /kokoro/i.test(rawTtsModel);
     const playbackRate = isKokoro ? 1 : ttsSpeed;

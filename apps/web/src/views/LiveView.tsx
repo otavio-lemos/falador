@@ -49,7 +49,7 @@ import {
   ChevronUp,
 } from '@carbon/icons-react';
 import type { Runner, Gate, AgentStep, Caption, AuditEvent } from '../useRunner';
-import { exportSession, gateAction, setAudioMute, type Flow, type ContextDoc, type ModelsResponse, type ServiceStatusMap } from '../api';
+import { exportSession, gateAction, setAudioMute, fetchSidecarVoices, type Flow, type ContextDoc, type ModelsResponse, type ServiceStatusMap } from '../api';
 import { CATEGORIES, accentOf, runtimePortOfNode, serviceColor, serviceOfNode, SHORT_NAMES } from '../data';
 import { openPopout, type PopoutPanel } from '../popout';
 import {
@@ -65,10 +65,13 @@ import {
   isDecisionModel,
   isTranslationModel,
   voiceOptionsForModel,
+  sidecarLanguageItems,
   DEFAULT_LLM_MODEL,
   DEFAULT_DECISION_MODEL,
   FULL_STAGE_ACCENT,
   FULL_STAGE_LABEL,
+  FULL_STAGE_ORDER,
+  FULL_TRANSLATE_TYPE,
   fullStageLabel,
   type FullStage,
   type Stage,
@@ -79,7 +82,7 @@ import { Markdown, downloadMarkdown, reportMarkdown } from '../components/Markdo
 
 const WEBHOOK_STORAGE_KEY = 'falador.webhookUrl';
 const THOUGHTS_STORAGE_KEY = 'falador.showThoughts';
-const ENABLED_NODES_STORAGE_KEY = 'falador.enabledNodes';
+const HIDDEN_COMPONENTS_KEY = 'falador.hiddenComponents';
 // PROMPT FALADOR — 10 prompts pré-definidos para especialista-ti
 const TASK_MODE_ITEMS = [
   { id: 'asr', label: 'ASR (fala→texto)' },
@@ -536,6 +539,9 @@ export function LiveView({
   const [selectedByGroup, setSelectedByGroup] = useState<Record<string, string>>({});
   const [omlxVoicesByModel, setOmlxVoicesByModel] = useState<Record<string, Item[]>>({});
   const fetchedVoicesRef = useRef<Set<string>>(new Set());
+  const [sidecarVoicesByUrl, setSidecarVoicesByUrl] = useState<Record<string, Item[]>>({});
+  const [sidecarLanguagesByUrl, setSidecarLanguagesByUrl] = useState<Record<string, Item[]>>({});
+  const fetchedSidecarVoicesRef = useRef<Set<string>>(new Set());
   const sinks = useMemo(() => classifySinks(flow), [flow]);
 
   useEffect(() => {
@@ -562,6 +568,28 @@ export function LiveView({
             .filter((x): x is Item => Boolean(x && x.id));
           if (opts.length > 0) {
             setOmlxVoicesByModel((prev) => ({ ...prev, [m]: opts }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [stages]);
+
+  // Speakers REAIS do modelo no sidecar de voz (:8091/:8092) — dropdown obrigatório, nunca vazio.
+  useEffect(() => {
+    for (const s of stages) {
+      if (s.nodeType !== 'out.speech' || s.tertiaryKind !== 'voice') continue;
+      const url = (s.voiceUrl ?? '').trim();
+      if (!url || fetchedSidecarVoicesRef.current.has(url)) continue;
+      fetchedSidecarVoicesRef.current.add(url);
+      fetchSidecarVoices(url)
+        .then(({ voices, languages }) => {
+          // Timbres e idiomas REAIS do modelo carregado no sidecar.
+          if (voices.length > 0) {
+            setSidecarVoicesByUrl((prev) => ({ ...prev, [url]: voices.map((v) => ({ id: v, label: v })) }));
+          }
+          const langItems = sidecarLanguageItems(languages);
+          if (langItems.length > 0) {
+            setSidecarLanguagesByUrl((prev) => ({ ...prev, [url]: langItems }));
           }
         })
         .catch(() => {});
@@ -601,33 +629,38 @@ export function LiveView({
   const [showThoughts, setShowThoughts] = useState(() => {
     try { return localStorage.getItem(THOUGHTS_STORAGE_KEY) === 'true'; } catch { return false; }
   });
-  const [enabledNodes, setEnabledNodes] = useState<Set<string>>(() => {
+  // Visibilidade da tela é por COMPONENTE (Input, STT, Translate, TTS...): o nó unificado
+  // full.translate.omlx gera 3 chaves (id#stt / id#translate / id#tts). Esconder um
+  // componente filtra só a exibição — pipeline, serviços e logs não mudam.
+  const componentKeyOf = (nodeId: string, fullStage?: string) => (fullStage ? `${nodeId}#${fullStage}` : nodeId);
+  const componentKeysOfNode = (n: { id: string; type: string; enabled?: boolean }) =>
+    n.type === FULL_TRANSLATE_TYPE ? FULL_STAGE_ORDER.map((st) => `${n.id}#${st}`) : [n.id];
+  const [hiddenComponents, setHiddenComponents] = useState<Set<string>>(() => {
     try {
-      const raw = localStorage.getItem(ENABLED_NODES_STORAGE_KEY);
-      if (raw) return new Set(JSON.parse(raw));
+      const raw = localStorage.getItem(HIDDEN_COMPONENTS_KEY);
+      if (raw) return new Set(JSON.parse(raw) as string[]);
     } catch { /* ignore */ }
-    return new Set<string>();  // vazio = todos habilitados
+    return new Set<string>();  // vazio = tudo visível
   });
-  const hasMatchingEnabledNode = enabledNodes.size > 0 && flow.nodes.some((n) => enabledNodes.has(n.id));
-  const effectiveEnabledNodes = useMemo(
-    () => (hasMatchingEnabledNode ? enabledNodes : new Set<string>()),
-    [hasMatchingEnabledNode, enabledNodes],
+  const allComponentKeys = useMemo(
+    () => flow.nodes.filter((n) => n.enabled !== false).flatMap(componentKeysOfNode),
+    [flow.nodes],
   );
-  const toggleNode = (nodeId: string) => {
-    setEnabledNodes((prev) => {
-      const allIds = flow.nodes.filter(n => n.enabled !== false).map(n => n.id);
-      const hasMatch = prev.size > 0 && allIds.some((id) => prev.has(id));
-      // vazio = todos habilitados; ao desabilitar um, expande para todos exceto esse
-      const current = !hasMatch ? new Set(allIds) : new Set(prev);
-      if (current.has(nodeId)) current.delete(nodeId);
-      else current.add(nodeId);
-      // se todos habilitados, volta ao Set vazio (= todos)
-      const next = allIds.every((id) => current.has(id)) ? new Set<string>() : current;
-      try { localStorage.setItem(ENABLED_NODES_STORAGE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+  const effectiveHidden = useMemo(
+    () => new Set([...hiddenComponents].filter((k) => allComponentKeys.includes(k))),
+    [hiddenComponents, allComponentKeys],
+  );
+  const toggleComponent = (key: string) => {
+    setHiddenComponents((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      try { localStorage.setItem(HIDDEN_COMPONENTS_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
       return next;
     });
   };
-  const isNodeEnabled = (nodeId: string) => !hasMatchingEnabledNode || enabledNodes.has(nodeId);
+  const isItemEnabled = (nodeId: string, fullStage?: string) =>
+    effectiveHidden.size === 0 || !effectiveHidden.has(componentKeyOf(nodeId, fullStage));
   const [docsOpen, setDocsOpen] = useState(false);
   const [uploadTags, setUploadTags] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
@@ -1083,8 +1116,8 @@ export function LiveView({
     }
     if (liveStt) pushLive(liveStt, 'stt');
     if (liveAgent) pushLive(liveAgent, 'agent');
-    return items.filter((it) => isNodeEnabled(it.nodeId)).sort((a, b) => a.ts - b.ts);
-  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode, enabledNodes, hasMatchingEnabledNode]);
+    return items.filter((it) => isItemEnabled(it.nodeId, it.fullStage)).sort((a, b) => a.ts - b.ts);
+  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode, effectiveHidden]);
 
   const latestPlan = useMemo(() => {
     for (let i = runner.audit.length - 1; i >= 0; i--) {
@@ -1955,8 +1988,8 @@ export function LiveView({
         resetSignal={resetSignal}
         thoughtsOn={showThoughts}
         thoughts={runner.thoughts}
-        enabledNodes={effectiveEnabledNodes}
-        onToggleNode={toggleNode}
+        hiddenComponents={effectiveHidden}
+        onToggleComponent={toggleComponent}
         onToggleThoughts={(next) => {
           setShowThoughts(next);
           try { localStorage.setItem(THOUGHTS_STORAGE_KEY, String(next)); } catch { /* ignore */ }
@@ -2177,10 +2210,13 @@ export function LiveView({
                       ? (s.nodeType === 'full.translate.omlx' && omlxVoicesByModel[s.value]?.length
                           ? omlxVoicesByModel[s.value]
                           : voiceOptionsForModel(s.value))
-                      : supportedLanguagesForModel(
-                          s.kind === 'voice' ? 'LFM3-Audio' : s.value,
-                          s.secondaryKind === 'language-optional',
-                        )
+                      : (s.kind === 'model-tts' && s.secondaryKind === 'language-required' && s.voiceUrl && sidecarLanguagesByUrl[s.voiceUrl]?.length
+                          // Idioma do modelo no sidecar: só o que ele fala de fato.
+                          ? sidecarLanguagesByUrl[s.voiceUrl]
+                          : supportedLanguagesForModel(
+                              s.kind === 'voice' ? 'LFM3-Audio' : s.value,
+                              s.secondaryKind === 'language-optional',
+                            ))
                 : [];
               const langItems = (s.nodeType === 'translate.llm' || s.nodeType === 'full.translate.omlx') && s.secondaryParam === 'sourceLanguage'
                 ? rawLangItems.map((it) => (it.id === '' ? { id: '', label: '— (auto-detect)' } : it))
@@ -2293,7 +2329,9 @@ export function LiveView({
                     {s.tertiaryParam && s.tertiaryKind === 'voice' && (() => {
                       const vItems = s.nodeType === 'full.translate.omlx' && omlxVoicesByModel[s.value]?.length
                         ? omlxVoicesByModel[s.value]
-                        : voiceOptionsForModel(s.value);
+                        : (s.voiceUrl && sidecarVoicesByUrl[s.voiceUrl]?.length
+                          ? sidecarVoicesByUrl[s.voiceUrl]
+                          : voiceOptionsForModel(s.value));
                       const curVoice = String(s.tertiaryValue ?? 'female');
                       const finalVoiceItems = curVoice && !vItems.some((v) => v.id === curVoice)
                         ? [{ id: curVoice, label: curVoice }, ...vItems]

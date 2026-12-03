@@ -1281,6 +1281,41 @@ function parseServiceNames(raw) {
     });
     return json(res, 200, { model, voices }, noStore), true;
   }
+  if (pathname === '/api/sidecar/voices' && req.method === 'GET') {
+    // Speakers nativos do modelo TTS carregado no sidecar (:8091/:8092).
+    // A UI usa obrigatoriamente esta lista no dropdown de voz (nunca vazia).
+    const noStore = { 'Cache-Control': 'no-store' };
+    const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
+    const raw = String(u.searchParams.get('url') ?? '').trim() || getTtsUrl();
+    let base;
+    try {
+      base = new URL(raw);
+    } catch {
+      return json(res, 400, { error: 'url inválida' }, noStore), true;
+    }
+    // Só loopback: o host web nunca fala com máquina de fora.
+    if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(base.hostname)) {
+      return json(res, 400, { error: 'url deve ser loopback (http://127.0.0.1:porta)' }, noStore), true;
+    }
+    const voices = await new Promise((resolve) => {
+      let out = '';
+      const h = httpGet(`${base.origin}/voices`, { timeout: 2500 }, (r) => {
+        r.on('data', (d) => (out += d));
+        r.on('end', () => {
+          try {
+            const parsed = JSON.parse(out);
+            resolve({
+              voices: Array.isArray(parsed?.voices) ? parsed.voices : [],
+              languages: Array.isArray(parsed?.languages) ? parsed.languages : [],
+            });
+          } catch { resolve({ voices: [], languages: [] }); }
+        });
+      });
+      h.on('error', () => resolve({ voices: [], languages: [] }));
+      h.on('timeout', () => { h.destroy(); resolve({ voices: [], languages: [] }); });
+    });
+    return json(res, 200, { url: base.origin, ...voices }, noStore), true;
+  }
   if (pathname === '/api/apps' && req.method === 'GET') {
     // apps rodando via ScreenCaptureKit (--list) — picker de captura por app (W10)
     const bin = join(ROOT, 'services/capture-sck');

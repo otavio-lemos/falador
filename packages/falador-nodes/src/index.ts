@@ -30,6 +30,7 @@ export { asrTranscript, LFM3_AUDIO_SNAPSHOT, VOXTRAL_SNAPSHOT } from './asr-tran
 export {
   fullTranslateOmlx,
   toWsRealtimeUrl,
+  resolveTtsSpeaker,
   resolveKokoroVoice,
   parseWavHeaderSampleRate,
   encodeTtsLanguage,

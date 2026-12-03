@@ -14,6 +14,7 @@ import {
   LFM3_SPEECH_LANGS,
   parseWavHeaderSampleRate,
   resolveKokoroVoice,
+  resolveTtsSpeaker,
   toWsRealtimeUrl,
 } from '../src/index.ts';
 
@@ -292,6 +293,13 @@ describe('full.translate.omlx', () => {
     assert.equal(resolveKokoroVoice('Kokoro-82M-bf16', 'af_sky', 'English'), 'af_sky');
     assert.equal(resolveKokoroVoice('LFM3-Audio-2B', 'female', 'Portuguese'), 'female');
 
+    // DICIONÁRIO Qwen3-TTS CustomVoice: 'male'/'female'/inválido NUNCA vão para o servidor
+    assert.equal(resolveTtsSpeaker('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'male', 'Portuguese'), 'ryan');
+    assert.equal(resolveTtsSpeaker('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'female', 'Portuguese'), 'serena');
+    assert.equal(resolveTtsSpeaker('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'af_heart', 'Portuguese'), 'serena', 'voz de outro modelo vira timbre real');
+    assert.equal(resolveTtsSpeaker('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'vivian', 'Portuguese'), 'vivian', 'speaker explícito passa');
+    assert.equal(resolveTtsSpeaker('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'female', 'Japanese'), 'ono_anna', 'prefere timbre nativo do idioma');
+
     // Idioma da fala: cada família tem o seu formato
     assert.equal(encodeTtsLanguage('LiquidAI--LFM3-Audio-2B-MLX-8bit', 'Portuguese'), 'pt');
     assert.equal(encodeTtsLanguage('LiquidAI--LFM3-Audio-2B-MLX-8bit', 'English'), 'en');
@@ -301,7 +309,9 @@ describe('full.translate.omlx', () => {
     assert.equal(encodeTtsLanguage('Kokoro-82M-bf16', 'English'), 'a');
     assert.equal(encodeTtsLanguage('Kokoro-82M-bf16', 'German'), '', 'Kokoro não tem alemão');
     assert.equal(encodeTtsLanguage('macos-say', 'Portuguese'), 'pt-BR', 'say resolve voz por locale');
-    assert.equal(encodeTtsLanguage('Qwen3-TTS-1.7B', 'Portuguese'), '', 'modelo desconhecido usa o default');
+    assert.equal(encodeTtsLanguage('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'Portuguese'), 'portuguese', 'Qwen3-TTS fala por nome completo');
+    assert.equal(encodeTtsLanguage('Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit', 'pt-BR'), 'pt-br', 'preserva o pedido do usuário');
+    assert.equal(encodeTtsLanguage('algum-modelo-desconhecido', 'Portuguese'), '', 'modelo desconhecido omite o idioma');
     assert.equal(encodeTtsLanguage('LiquidAI--LFM3-Audio-2B-MLX-8bit', ''), '');
     assert.equal(Object.keys(LFM3_SPEECH_LANGS).length, 18);
 
