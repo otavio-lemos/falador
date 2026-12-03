@@ -30,6 +30,8 @@ export const outSpeech: NodeTypeDef = {
     'player',
     'maxQueue',
     'maxClauseSec',
+    'speakMinTailWords',
+    'holdTailMaxMs',
   ],
   bindingNames: ['__onCaption', '__isAudioMuted', '__registerAudioMuteListener'],
   inputs: [
@@ -51,6 +53,12 @@ export const outSpeech: NodeTypeDef = {
     }
     if (p.maxClauseSec !== undefined && (typeof p.maxClauseSec !== 'number' || Number.isNaN(p.maxClauseSec) || p.maxClauseSec <= 0)) {
       errs.push({ path: 'params.maxClauseSec', code: 'INVALID_PARAM', message: 'maxClauseSec deve ser número > 0' });
+    }
+    if (p.speakMinTailWords !== undefined && (typeof p.speakMinTailWords !== 'number' || p.speakMinTailWords < 1)) {
+      errs.push({ path: 'params.speakMinTailWords', code: 'INVALID_PARAM', message: 'speakMinTailWords deve ser número >= 1' });
+    }
+    if (p.holdTailMaxMs !== undefined && (typeof p.holdTailMaxMs !== 'number' || p.holdTailMaxMs <= 0)) {
+      errs.push({ path: 'params.holdTailMaxMs', code: 'INVALID_PARAM', message: 'holdTailMaxMs deve ser número > 0' });
     }
     if (p.maxQueue !== undefined && (typeof p.maxQueue !== 'number' || p.maxQueue < 1)) {
       errs.push({ path: 'params.maxQueue', code: 'INVALID_PARAM', message: 'maxQueue deve ser número >= 1' });
@@ -89,6 +97,11 @@ export const outSpeech: NodeTypeDef = {
     const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 4;
     // Watchdog da fala: cláusula acima disso é abortada (áudio já recebido é cortado).
     const maxClauseSec = (ctx.params.maxClauseSec as number | undefined) ?? 20;
+    // Cauda curta de fim de turno ("field.", "Because") não vira fala sozinha: fica retida
+    // e entra na próxima. NÃO é timer de acúmulo — o `holdTailMaxMs` é só rede de segurança
+    // para não perder a cauda se o turno seguinte não vier.
+    const minTailWords = (ctx.params.speakMinTailWords as number | undefined) ?? 4;
+    const holdTailMaxMs = (ctx.params.holdTailMaxMs as number | undefined) ?? 1500;
     const onCaption = ctx.bindings.__onCaption as
       | ((c: { text: string; final: boolean; trace?: unknown }) => void)
       | undefined;
@@ -102,6 +115,9 @@ export const outSpeech: NodeTypeDef = {
     let stopped = false;
     let generation = 0;
     let clearGen = -1;
+    // Cauda retida (fragmento curto que ainda não virou fala).
+    let heldTail = '';
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
     const activeCtrls = new Set<AbortController>();
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     function abortAllFetches(): void {
@@ -362,6 +378,35 @@ export const outSpeech: NodeTypeDef = {
 
     const normWord = (w: string) => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 
+    const countWords = (t: string) => (t.trim() ? t.trim().split(/\s+/).length : 0);
+
+    function clearHoldTimer(): void {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    }
+
+    function takeHeldTail(): string {
+      const t = heldTail;
+      heldTail = '';
+      clearHoldTimer();
+      return t;
+    }
+
+    function holdTail(text: string, trace?: unknown, explicitLang?: string): void {
+      heldTail = heldTail ? `${heldTail} ${text}`.trim() : text.trim();
+      clearHoldTimer();
+      // Rede de segurança: se o turno seguinte não vier, fala a cauda depois deste tempo.
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        const held = takeHeldTail();
+        if (held && !stopped && ctx.signal.aborted === false && isAudioMuted?.() !== true) {
+          recordAndSpeak(held, trace, explicitLang);
+        }
+      }, holdTailMaxMs);
+    }
+
     function isDuplicateRecentClause(text: string): boolean {
       const now = Date.now();
       while (recentClauses.length > 0 && (now - recentClauses[0].ts > 60_000 || recentClauses.length > 40)) {
@@ -412,9 +457,11 @@ export const outSpeech: NodeTypeDef = {
     }
 
     function recordAndSpeak(text: string, trace?: unknown, explicitLang?: string): void {
-      const clean = text.trim();
-      if (!clean) return;
-      const sentences = clean.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [clean];
+      // Cauda retida entra na frente da próxima fala (nunca vira fala isolada).
+      const pendingHold = takeHeldTail();
+      const toSpeak = (pendingHold ? `${pendingHold} ${text}` : text).trim();
+      if (!toSpeak) return;
+      const sentences = toSpeak.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [toSpeak];
       for (const rawSent of sentences) {
         const sent = rawSent.trim();
         if (!sent || isDuplicateRecentClause(sent)) continue;
@@ -423,6 +470,10 @@ export const outSpeech: NodeTypeDef = {
         enqueueSpeak(sent, trace, explicitLang);
       }
     }
+
+    /** Fragmento de fim de turno sem pontuação e curto demais: segura para a próxima fala. */
+    const isHoldableTail = (tail: string): boolean =>
+      countWords(tail) < minTailWords && !/[.!?…:;]"?$/.test(tail.trim());
 
     function alignNewWords(incomingText: string, isFinal = false): string[] {
       const words = incomingText.trim() ? incomingText.trim().split(/\s+/) : [];
@@ -564,7 +615,15 @@ export const outSpeech: NodeTypeDef = {
             : '';
           const tailWords = alignNewWords(pl.text, true);
           if (tailWords.length > 0) {
-            recordAndSpeak(tailWords.join(' '), msg.meta?.trace, metaLang || undefined);
+            const tailText = tailWords.join(' ');
+            // Fim de turno vindo do stream: cauda curta SEM pontuação ("Because", "And
+            // with our group") fica retida e entra na próxima fala — não vira fala isolada
+            // de 1-3 palavras. `in_txt` (texto explícito) sempre fala.
+            if (port === 'in_stream' && isHoldableTail(tailText)) {
+              holdTail(tailText, msg.meta?.trace, metaLang || undefined);
+            } else {
+              recordAndSpeak(tailText, msg.meta?.trace, metaLang || undefined);
+            }
           }
           spokenWords = [];
           return;
@@ -593,6 +652,8 @@ export const outSpeech: NodeTypeDef = {
       },
       async stop() {
         stopped = true;
+        heldTail = '';
+        clearHoldTimer();
         spokenWords = [];
         recentClauses.length = 0;
         if (typeof unsubMute === 'function') {
@@ -627,6 +688,8 @@ export const outSpeech: NodeTypeDef = {
           }
           speakQueue.length = 0;
           pending = 0;
+          heldTail = '';
+          clearHoldTimer();
           ctx.metrics.counter('out.speech.interrupted', 1);
         }
       },

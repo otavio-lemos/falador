@@ -235,7 +235,7 @@ export const translateLlm: NodeTypeDef = {
     const temperature = (ctx.params.temperature as number | undefined) ?? 0.0;
     const maxTokensCap = (ctx.params.maxTokens as number | undefined) ?? 256;
     const enableThinking = (ctx.params.enableThinking as boolean | undefined) ?? false;
-    const waitK = (ctx.params.waitK as number | undefined) ?? 3;
+    const waitK = (ctx.params.waitK as number | undefined) ?? 6;
     // Sem isto, cada parcial do ASR (a cada ~100-300 ms) vira uma chamada de LLM.
     const minIntervalMs = (ctx.params.minIntervalMs as number | undefined) ?? 250;
     const historyMax = (ctx.params.historyMax as number | undefined) ?? 5;

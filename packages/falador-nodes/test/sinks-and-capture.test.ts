@@ -139,6 +139,47 @@ describe('out.speech', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test('in_stream: cauda curta sem pontuacao fica retida e entra na fala seguinte (nada de "Because" sozinho)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-tail-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+
+    const ttsBodies: Array<{ text: string }> = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsBodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer, speakMinTailWords: 4 });
+    const node = outSpeech.create(ctx) as NodeRuntime;
+    await node.start();
+
+    // Turno fecha com 2 palavras SEM pontuacao (caso real do log: "Because").
+    await node.onInput('in_stream', { seq: 1, ts: 1, payload: { text: 'Because', final: true } } as any);
+    await delay(80);
+    assert.equal(ttsBodies.length, 0, 'cauda curta sem pontuacao nao vira fala isolada');
+
+    // Proximo turno chega: a cauda entra na frente da frase.
+    await node.onInput('in_stream', {
+      seq: 2, ts: 2, payload: { text: 'o jogo foi dif\u00edcil. \u00c9 isso.', committed: 'o jogo foi dif\u00edcil.', final: true },
+    } as any);
+    await waitFor(() => ttsBodies.length >= 1, 3000);
+    await node.stop('done');
+    srv.close();
+
+    const spoken = ttsBodies.map((b) => b.text).join(' | ');
+    assert.ok(spoken.startsWith('Because o jogo foi'), `cauda mesclada na proxima fala (recebido: ${spoken})`);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test('in_txt: detecta idioma e sintetiza/toca em streaming sem emitir legenda', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'falador-out-speech-'));
     const fakePlayer = join(dir, 'play.sh');
