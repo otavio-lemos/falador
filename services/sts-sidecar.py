@@ -354,6 +354,10 @@ def _tts_generate_kwargs(
         kwargs["temperature"] = temperature
     if "top_k" in gen_params:
         kwargs["top_k"] = top_k
+    # Teto por cláusula só onde `max_tokens` = frame de áudio (Qwen3-TTS); nas outras
+    # famílias o parâmetro é de texto e cortaria a fala no meio.
+    if "max_tokens" in gen_params and getattr(MODEL, "model_type", "") == "qwen3_tts":
+        kwargs["max_tokens"] = _audio_token_cap(text)
     if stream and "stream" in gen_params:
         kwargs["stream"] = True
     if stream and "streaming_interval" in gen_params:
@@ -405,6 +409,27 @@ def _pcm16_chunks(text, language, voice, speed=1.0, temperature=0.0, top_k=1):
     if batch:
         yield _to_pcm16(codec.decode(mx.stack(batch, axis=-1)))
 
+
+
+# Tetos de áudio por cláusula (anti-runaway do TTS).
+# Medido: uma frase de 9 palavras SEM pontuação final gerou 154 s / 7223 KB de áudio no
+# Qwen3-TTS (sem EOS, ~1926 tokens) e travou a fala por 2,5 min. O checkpoint permite até
+# `max_new_tokens: 8192` (~10 min de áudio).
+TTS_FRAMES_PER_SEC = 12.5  # codec do Qwen3-TTS-12Hz
+TTS_MAX_CLAUSE_SEC = 32.0  # teto duro (≈400 tokens)
+TTS_MIN_CLAUSE_TOKENS = 96
+
+
+def _audio_token_cap(text: str) -> int:
+    """Teto de tokens (framas de áudio) para UMA cláusula, em função do texto.
+
+    ~0,5 s por palavra + 8 s de folga, limitado ao teto duro. Texto curto segue curto;
+    só corta o caso patológico (frase sem fim). Aplicado apenas a modelos cujo `max_tokens`
+    significa FRAME de áudio (`qwen3_tts`) — em outras famílias o parâmetro é de texto.
+    """
+    words = max(1, len((text or "").split()))
+    want = round((words * 0.5 + 8) * TTS_FRAMES_PER_SEC)
+    return int(min(TTS_MAX_CLAUSE_SEC * TTS_FRAMES_PER_SEC, max(TTS_MIN_CLAUSE_TOKENS, want)))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -556,10 +581,13 @@ class Handler(BaseHTTPRequestHandler):
             ms = int((time.monotonic() - t0) * 1000)
             resolved_voice = _resolve_voice(voice, language)
             prompt = _auto_instruct(language, resolved_voice) if not _is_kokoro() else ""
+            max_tok = _audio_token_cap(text) if getattr(MODEL, "model_type", "") == "qwen3_tts" else 0
             print(
                 f"[sts-sidecar] POST /tts-stream 200 ({ms}ms, 1o chunk {first_ms}ms) "
                 f"lang={_resolve_language(language)} voice={resolved_voice} speed={speed:.2f} "
-                f"temp={temperature:.2f} top_k={top_k} bytes={sent}" + (f" prompt='{prompt}'" if prompt else ""),
+                f"temp={temperature:.2f} top_k={top_k}"
+                + (f" max_tok={max_tok}" if max_tok else "")
+                + f" bytes={sent}" + (f" prompt='{prompt}'" if prompt else ""),
                 flush=True,
             )
         except (BrokenPipeError, ConnectionResetError):

@@ -98,6 +98,47 @@ class StsSidecarHelpersTest(unittest.TestCase):
         self.assertTrue(kwargs["stream"])
         self.assertIn("instruct", kwargs)  # prompt automático de idioma
 
+    def test_audio_token_cap_por_clausula(self):
+        """Teto de tokens cresce com o texto e nunca passa do teto duro.
+
+        Medido ao vivo: frase de 9 palavras sem pontuação final gerou 154 s de áudio e
+        travou a fala por 2,5 min (7223 KB em uma cláusula).
+        """
+        mod = _load_sts_sidecar()
+        curta = mod._audio_token_cap("HR box, right?")
+        media = mod._audio_token_cap("With a lot of hard work, I think everyone should be celebrating because we have achieved it.")
+        enorme = mod._audio_token_cap("palavra " * 400)
+        self.assertGreaterEqual(curta, mod.TTS_MIN_CLAUSE_TOKENS)
+        self.assertGreater(media, curta)
+        self.assertLessEqual(enorme, int(mod.TTS_MAX_CLAUSE_SEC * mod.TTS_FRAMES_PER_SEC))
+
+    def test_qwen_recebe_max_tokens_mas_outros_nao(self):
+        """`max_tokens` só é aplicado onde significa frame de áudio (qwen3_tts)."""
+        import types
+
+        mod = _load_sts_sidecar()
+
+        class FakeQwen:
+            model_type = "qwen3_tts"
+
+            def generate(self, text, voice=None, lang_code="auto", max_tokens=None, temperature=None, top_k=None, instruct=None, stream=False, speed=1.0):
+                return iter(())
+
+        class FakeOutro:
+            model_type = "bark"
+
+            def generate(self, text, voice=None, max_tokens=None):
+                return iter(())
+
+        mod.MODEL, mod.MODEL_PATH, mod.SUPPORTED_VOICES = FakeQwen(), "/tmp/qwen3-tts", ["ryan"]
+        mod.BACKEND = "tts"
+        kwargs = mod._tts_generate_kwargs("Olá", "English", "male", 1.0, stream=False)
+        self.assertEqual(kwargs["max_tokens"], mod._audio_token_cap("Olá"))
+
+        mod.MODEL, mod.SUPPORTED_VOICES = FakeOutro(), ["voz"]
+        kwargs = mod._tts_generate_kwargs("Olá", "English", "voz", 1.0, stream=False)
+        self.assertNotIn("max_tokens", kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

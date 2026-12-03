@@ -465,8 +465,9 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
   'out.speech': {
     model: { help: 'modelo de voz TTS (ex.: LFM3-Audio, LFM3-Omni, Kokoro)', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
     voice: { help: 'voz do modelo TTS', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
-    targetLanguage: { help: 'idioma da fala (seleção direta — sem detecção automática)', def: 'Portuguese', control: 'dropdown', options: LANGS },
+    targetLanguage: { help: 'idioma da fala (seleção direta — sem detecção automática). O prompt do modelo TTS acompanha este idioma', def: 'Portuguese', control: 'dropdown', options: LANGS },
     playbackRate: { help: 'velocidade da fala (1.0 = normal; >1 reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
+    maxClauseSec: { help: 'watchdog: cláusula acima deste tempo de áudio é abortada para não travar a fila de fala (frase sem pontuação final pode não terminar)', def: '20', control: 'slider', min: 5, max: 60, step: 5, unit: 's' },
   },
   'sink.playback': {
     player: { help: 'binário que toca o WAV', def: '/usr/bin/afplay' },

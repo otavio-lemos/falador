@@ -29,6 +29,7 @@ export const outSpeech: NodeTypeDef = {
     'maxTextChars',
     'player',
     'maxQueue',
+    'maxClauseSec',
   ],
   bindingNames: ['__onCaption', '__isAudioMuted', '__registerAudioMuteListener'],
   inputs: [
@@ -47,6 +48,9 @@ export const outSpeech: NodeTypeDef = {
       if (p[k] !== undefined && (typeof p[k] !== 'number' || Number.isNaN(p[k]) || p[k] <= 0)) {
         errs.push({ path: `params.${k}`, code: 'INVALID_PARAM', message: `${k} deve ser número > 0` });
       }
+    }
+    if (p.maxClauseSec !== undefined && (typeof p.maxClauseSec !== 'number' || Number.isNaN(p.maxClauseSec) || p.maxClauseSec <= 0)) {
+      errs.push({ path: 'params.maxClauseSec', code: 'INVALID_PARAM', message: 'maxClauseSec deve ser número > 0' });
     }
     if (p.maxQueue !== undefined && (typeof p.maxQueue !== 'number' || p.maxQueue < 1)) {
       errs.push({ path: 'params.maxQueue', code: 'INVALID_PARAM', message: 'maxQueue deve ser número >= 1' });
@@ -83,6 +87,8 @@ export const outSpeech: NodeTypeDef = {
       : (rawTtsSpeed ?? 1.0);
     const playbackRate = isKokoro ? 1.0 : (rawPlaybackRate ?? 1.25);
     const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 4;
+    // Watchdog da fala: cláusula acima disso é abortada (áudio já recebido é cortado).
+    const maxClauseSec = (ctx.params.maxClauseSec as number | undefined) ?? 20;
     const onCaption = ctx.bindings.__onCaption as
       | ((c: { text: string; final: boolean; trace?: unknown }) => void)
       | undefined;
@@ -183,6 +189,8 @@ export const outSpeech: NodeTypeDef = {
       if (ctx.signal.aborted || item.gen !== generation || isAudioMuted?.() === true) return;
 
       const sr = Number(res.headers.get('x-sample-rate')) || sampleRateHz;
+      // Teto de segurança por cláusula (ver watchdog no loop de leitura).
+      const maxClauseBytes = Math.round(maxClauseSec * 2 * sr);
       ctx.log('info', `fala: "${item.text}"`);
 
       const tPlay = Date.now();
@@ -240,6 +248,21 @@ export const outSpeech: NodeTypeDef = {
             if (done) break;
             if (value && value.byteLength > 0 && p.stdin && !p.stdin.destroyed) {
               bytes += value.byteLength;
+              // Watchdog: uma cláusula sem pontuação final pode não emitir EOS e gerar minutos de
+              // áudio (medido: 154 s/7223 KB numa frase de 9 palavras). Sem este corte o item
+              // segura a fila inteira e toda fala seguinte é descartada.
+              if (bytes > maxClauseBytes) {
+                ctx.metrics.counter('out.speech.clause_aborted', 1);
+                ctx.log('warn', `out.speech: cláusula longa demais (${(bytes / (2 * sr)).toFixed(1)}s de áudio), abortada para não travar a fila`);
+                await reader.cancel().catch(() => { /* ignore */ });
+                if (activeChild === p) {
+                  activeChild = null;
+                  activeChildSr = 0;
+                  try { p.kill('SIGKILL'); } catch { /* ignore */ }
+                }
+                bytes = 0;
+                break;
+              }
               if (!captioned && item.gen === generation && !ctx.signal.aborted) {
                 captioned = true;
                 try { onCaption?.({ text: item.text, final: true, trace: item.trace }); } catch { /* noop */ }

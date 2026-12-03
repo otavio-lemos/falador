@@ -339,6 +339,71 @@ describe('out.speech', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test('watchdog: cláusula com áudio demais é abortada e a fila segue (nada de travar a fala)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-watchdog-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n');
+    chmodSync(fakePlayer, 0o755);
+
+    const ttsBodies: Array<{ text: string }> = [];
+    // Servidor que NUNCA termina o corpo: simula a frase sem EOS (medido: 154 s de áudio).
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        ttsBodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        if (ttsBodies.length > 1) {
+          // Segunda cláusula é normal: prova que a fila voltou a andar.
+          res.end(Buffer.alloc(4800, 3));
+          return;
+        }
+        const chunk = Buffer.alloc(48000, 3); // 1 s de PCM por chunk
+        const push = () => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(chunk);
+          setTimeout(push, 5);
+        };
+        push();
+        res.on('close', () => { /* cliente abortou (watchdog) */ });
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+
+    const ctx = makeCtx({
+      ttsUrl: `http://127.0.0.1:${port}`,
+      voice: 'male',
+      targetLanguage: 'English',
+      maxQueue: 2,
+      maxClauseSec: 1, // teto curto para o teste
+      player: fakePlayer,
+    });
+    const node = outSpeech.create(ctx) as NodeRuntime;
+    await node.start();
+
+    await node.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'Frase sem fim que nunca termina', final: true } } as any);
+    await waitFor(() => (ctx._counters['out.speech.clause_aborted'] ?? 0) >= 1, 5000);
+    // Depois de abortar, a fila precisa voltar a andar: a segunda frase é sintetizada.
+    await node.onInput('in_txt', { seq: 2, ts: 2, payload: { text: 'Segunda frase', final: true } } as any);
+    await waitFor(() => ttsBodies.length >= 2, 5000);
+
+    await node.stop('done');
+    srv.close();
+
+    assert.equal(ctx._counters['out.speech.clause_aborted'], 1);
+    assert.ok(
+      ctx._logs.some((l) => l.level === 'warn' && l.msg.includes('cláusula longa demais')),
+      'loga a cláusula abortada',
+    );
+    assert.ok(ttsBodies.some((b) => b.text === 'Segunda frase'), 'a fala seguinte não é descartada');
+    assert.ok(
+      ctx._logs.some((l) => l.level === 'info' && l.msg.startsWith('playback ok')),
+      'a cláusula seguinte toca normalmente (fila liberada)',
+    );
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test('in_stream: ignora parciais mutáveis (final: false sem committed) e fala cláusulas estabilizadas + sentença final', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'falador-out-clause-'));
     const fakePlayer = join(dir, 'play.sh');
