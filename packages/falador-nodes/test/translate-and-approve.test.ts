@@ -1,4 +1,4 @@
-// Testes para translate.llm.omlx, human.approve (modes canônicos) e asr.realtime.translate (targetLanguage)
+// Testes para translate.llm.omlx e human.approve (modes canônicos)
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -27,7 +27,7 @@ function reg() {
     .register(sinkCollect);
 }
 
-describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
+describe('translate.llm.omlx e human.approve', () => {
   test('entrevista: asr.out -> turn.detector -> agente.parcs valida e não força inglês', () => {
     const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../apps/tui/flows/entrevista.json', import.meta.url)), 'utf-8')) as FlowSpec;
     const bindings: Record<string, Record<string, unknown>> = {};
@@ -194,70 +194,6 @@ describe('translate.llm.omlx, human.approve e asr.realtime.translate', () => {
     await rgManual.done;
     assert.equal(manualGateCalls, 1);
     assert.deepEqual(manualCollected.received.map((r) => r.payload), ['APROVADO:resp-1']);
-  });
-
-  test('asr.realtime.translate ajusta instruction conforme targetLanguage ("-" vs "English")', async () => {
-    const seenInstructions: string[] = [];
-    const srv = await new Promise<{ url: string; close(): Promise<void> }>((resolve) => {
-      const s = http.createServer((req, res) => {
-        let raw = '';
-        req.on('data', (d) => (raw += d));
-        req.on('end', () => {
-          const parsed = JSON.parse(raw) as { instruction?: string };
-          seenInstructions.push(parsed.instruction ?? '');
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ text: 'ok' }));
-        });
-      });
-      s.listen(0, '127.0.0.1', () => {
-        const addr = s.address() as AddressInfo;
-        resolve({
-          url: `http://127.0.0.1:${addr.port}`,
-          close: () => new Promise((r) => s.close(() => r())),
-        });
-      });
-    });
-
-    const pcmProd: NodeTypeDef = {
-      type: 'test.pcm',
-      paramNames: [],
-      inputs: [],
-      outputs: [{ name: 'out', type: 'pcm16k' }],
-      sourceOnly: true,
-      create: (ctx) => ({
-        async start() {
-          await ctx.emit('out', new Uint8Array(640));
-        },
-        async onInput() {},
-        async stop() {},
-      }),
-    };
-
-    try {
-      for (const targetLanguage of ['-', 'English']) {
-        const flow: FlowSpec = {
-          version: 1,
-          stopWhenSourcesDone: true,
-          nodes: [
-            { id: 'src', type: 'test.pcm', params: {} },
-            { id: 'asr', type: 'asr.realtime.translate', params: { url: srv.url, targetLanguage, flushSec: 10 } },
-            { id: 'snk', type: 'sink.collect' },
-          ],
-          edges: [
-            { from: 'src.out', to: 'asr.in_wav', capacity: 8, overflow: 'block' },
-            { from: 'asr.out', to: 'snk.parcs', capacity: 8, overflow: 'block' },
-          ],
-          bindings: { snk: { __collect: { received: [] } } },
-        };
-        const rg = await runGraph(flow, reg().register(pcmProd));
-        await rg.done;
-      }
-      assert.equal(seenInstructions.length, 2);
-      assert.equal(seenInstructions[0], 'Perform ASR. Respond in text.');
-      assert.equal(seenInstructions[1], 'Translate the following speech into English in text form. Respond in text.');
-    } finally {
-      await srv.close();
-    }
   });
 
   test('resolveLocalAsrModelPath resolve ids omlx/HF para diretórios locais em .lmstudio e .cache/huggingface', () => {

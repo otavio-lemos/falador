@@ -87,6 +87,8 @@ export interface Thought {
 export interface Caption {
   nodeId: string;
   kind?: 'stt';
+  /** Estágio que emitiu o card dentro do nó unificado full.translate.omlx. */
+  stage?: 'stt' | 'translate' | 'tts';
   text: string;
   final: boolean;
   ts: number;
@@ -197,12 +199,13 @@ export function applyRunnerEvent(ev: RunnerEvent, h: RunnerHandlers): void {
     const trace = ev.trace && typeof ev.trace === 'object' ? (ev.trace as TraceMeta) : undefined;
     const nodeId = String(ev.nodeId);
     const isFinal = !!ev.final;
-    const nextEntry = {
+    const nextEntry: Caption = {
       nodeId,
       text: String(ev.text ?? ''),
       final: isFinal,
       ts: Date.now(),
       ...(ev.kind === 'stt' ? { kind: 'stt' as const } : {}),
+      ...(ev.stage === 'stt' || ev.stage === 'translate' || ev.stage === 'tts' ? { stage: ev.stage } : {}),
       ...(trace ? { trace } : {}),
     };
     h.setCaptions((c) => {

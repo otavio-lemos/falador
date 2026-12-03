@@ -1,13 +1,13 @@
 // Editor INLINE de nó — abre ancorado no próprio nó clicado.
 // Abas Configuração / Regras / Logs. Campos reais de cada nó (PARAM_HELP):
 // dropdown / slider / toggle / textarea / json / model (ComboBox filtrado por capacidade).
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ComboBox, Dropdown, Slider, Toggle, TextArea, TextInput,
   Tabs, TabList, Tab, TabPanels, TabPanel, IconButton, Button,
 } from '@carbon/react';
 import { Close, Renew } from '@carbon/icons-react';
-import { isAsrLfm3Model, PARAM_HELP, type ParamDoc } from '../data';
+import { PARAM_HELP, type ParamDoc } from '../data';
 import { isTextModel, isAsrModel, isVoiceOutputModel, isDecisionModel, isTranslationModel, voiceOptionsForModel } from '../live-utils';
 import type { FaladorNodeData } from '../flow-utils';
 import type { NodeMetrics, RunnerEvent } from '../api';
@@ -37,7 +37,6 @@ function modelsForNode(nodeType: string, models: { omlx: string[]; cache: string
     const streamers = all.filter((m) => /nemotron.*asr|voxtral.*realtime/i.test(m));
     return streamers.length > 0 ? streamers : ['nemotron-3.5-asr-streaming-0.6b', 'Voxtral-Mini-4B-Realtime-2602-4bit'];
   }
-  if (nodeType === 'asr.realtime.translate') return all.filter((m) => isAsrLfm3Model(m));
   if (nodeType === 'tts.sts' || nodeType === 'out.speech') {
     const voiceModels = all.filter((m) => isVoiceOutputModel(m, mType(m)));
     return voiceModels.length > 0 ? voiceModels : ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit'];
@@ -53,6 +52,28 @@ function modelsForNode(nodeType: string, models: { omlx: string[]; cache: string
   return all;
 }
 
+function modelsForParam(
+  nodeType: string,
+  paramName: string,
+  models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[]; translation?: string[] },
+  params?: Record<string, unknown>,
+): string[] {
+  if (nodeType === 'full.translate.omlx') {
+    const typeById = new Map<string, string>((models.details ?? []).map((d) => [d.id, d.model_type]));
+    const mType = (id: string) => typeById.get(id);
+    if (paramName === 'sttModel') {
+      return models.omlx.filter((m) => mType(m) === 'audio_stt' || isAsrModel(m, mType(m)));
+    }
+    if (paramName === 'translateModel') {
+      return models.omlx.filter((m) => isTextModel(m, mType(m)) || isTranslationModel(m, models.translation));
+    }
+    if (paramName === 'ttsModel') {
+      return ['—', ...models.omlx.filter((m) => mType(m) === 'audio_tts' || isVoiceOutputModel(m, mType(m)))];
+    }
+  }
+  return modelsForNode(nodeType, models, params);
+}
+
 export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, models, apps, mics, onRefreshApps }: Props) {
   const docs = PARAM_HELP[data.type] ?? {};
   const p = data.params;
@@ -63,6 +84,7 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
   const paramNames = Array.from(new Set([...allNames, ...data.paramNames]));
   // Mantém o mínimo possível de opções na tela (demais parâmetros seguem os defaults/config do nó).
   const visibleNames = (() => {
+    if (data.type === 'full.translate.omlx') return paramNames;
     if (data.type === 'capture' && String(p.backend ?? 'chat') === 'chat') return paramNames.filter((n) => n !== 'input');
     if (data.type === 'asr.transcript') return ['mode', 'model', ...(String(p.mode ?? 'stream') === 'full' ? ['flushSec'] : [])].filter((n) => paramNames.includes(n));
     if (data.type === 'translate.llm') return ['model', 'sourceLanguage', 'targetLanguage'].filter((n) => paramNames.includes(n));
@@ -71,7 +93,36 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
   })();
   const set = (name: string, value: unknown) => onChange({ ...p, [name]: value });
   const nodeEvents = events.filter((e) => (e as { nodeId?: string }).nodeId === nodeId).slice(-12);
-  const nodeModels = modelsForNode(data.type, models, p);
+  const [omlxVoices, setOmlxVoices] = useState<{ val: string; label: string }[]>([]);
+  const ftoTtsModel = data.type === 'full.translate.omlx' ? String(p.ttsModel ?? '').trim() : '';
+
+  useEffect(() => {
+    if (data.type !== 'full.translate.omlx' || !ftoTtsModel || ftoTtsModel === '-' || ftoTtsModel === '—') {
+      setOmlxVoices([]);
+      return;
+    }
+    const ctl = new AbortController();
+    fetch(`/api/omlx/voices?model=${encodeURIComponent(ftoTtsModel)}`, { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { voices?: unknown[] } | null) => {
+        if (!j || !Array.isArray(j.voices)) { setOmlxVoices([]); return; }
+        const opts = j.voices
+          .map((v) => {
+            if (typeof v === 'string') return { val: v, label: v };
+            if (v && typeof v === 'object') {
+              const obj = v as { id?: string; name?: string; label?: string };
+              const val = String(obj.id ?? obj.name ?? '');
+              const label = String(obj.label ?? obj.name ?? obj.id ?? val);
+              return val ? { val, label } : null;
+            }
+            return null;
+          })
+          .filter((x): x is { val: string; label: string } => Boolean(x && x.val));
+        setOmlxVoices(opts);
+      })
+      .catch(() => { if (!ctl.signal.aborted) setOmlxVoices([]); });
+    return () => ctl.abort();
+  }, [data.type, ftoTtsModel]);
 
   return (
     <div className="node-editor" role="dialog" aria-label={`Propriedades de ${data.type}`}>
@@ -101,7 +152,8 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
                   doc={docs[name]}
                   value={p[name]}
                   onChange={(v) => set(name, v)}
-                  nodeModels={docs[name]?.control === 'model' ? nodeModels : []}
+                  nodeModels={docs[name]?.control === 'model' ? modelsForParam(data.type, name, models, p) : []}
+                  omlxVoices={data.type === 'full.translate.omlx' && name === 'voice' ? omlxVoices : undefined}
                   apps={name === 'input' && data.type.startsWith('capture.') ? apps : []}
                   mics={name === 'input' ? mics : []}
                   backendParam={String(p.backend ?? 'chat')}
@@ -144,7 +196,7 @@ export function NodeEditor({ nodeId, data, onChange, onClose, metrics, events, m
 }
 
 function ParamField({
-  nodeType, name, doc, value, onChange, nodeModels, apps, mics, backendParam, modelParam, onRefreshApps,
+  nodeType, name, doc, value, onChange, nodeModels, omlxVoices, apps, mics, backendParam, modelParam, onRefreshApps,
 }: {
   nodeType: string;
   name: string;
@@ -152,6 +204,7 @@ function ParamField({
   value: unknown;
   onChange: (v: unknown) => void;
   nodeModels: string[];
+  omlxVoices?: { val: string; label: string }[];
   apps: string[];
   mics: { id: number; name: string }[];
   backendParam: string;
@@ -233,9 +286,11 @@ function ParamField({
 
   if (control === 'dropdown' && doc?.options) {
     const baseOpts =
-      name === 'voice' && (nodeType === 'out.speech' || nodeType === 'tts.sts')
-        ? voiceOptionsForModel(modelParam).map((o) => ({ val: o.id, label: o.label }))
-        : doc.options;
+      name === 'voice' && nodeType === 'full.translate.omlx'
+        ? (omlxVoices && omlxVoices.length > 0 ? omlxVoices : [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }])
+        : name === 'voice' && (nodeType === 'out.speech' || nodeType === 'tts.sts')
+          ? voiceOptionsForModel(modelParam).map((o) => ({ val: o.id, label: o.label }))
+          : doc.options;
     const cur = value === undefined ? baseOpts[0].val : String(value);
     const opts = cur && !baseOpts.some((o) => o.val === cur)
       ? [{ val: cur, label: cur }, ...baseOpts]

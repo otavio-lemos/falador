@@ -5,7 +5,7 @@ import { translateLlm } from './translate-llm.ts';
 import { llmSplash } from './llm-splash.ts';
 import { ttsSts } from './tts-sts.ts';
 import { asrTranscript, LFM3_AUDIO_SNAPSHOT } from './asr-transcript.ts';
-import { asrLfm3 } from './asr-lfm3.ts';
+import { fullTranslateOmlx } from './full-translate-omlx.ts';
 import { captureInput } from './capture.ts';
 import { outSpeech, sinkPlayback } from './sinks.ts';
 import { humanApprove } from './human-approve.ts';
@@ -27,7 +27,14 @@ export { llmSplash } from './llm-splash.ts';
 export { ttsSts, type AudioChunkPayload } from './tts-sts.ts';
 export { splash } from './splash.ts';
 export { asrTranscript, LFM3_AUDIO_SNAPSHOT, VOXTRAL_SNAPSHOT } from './asr-transcript.ts';
-export { asrLfm3 } from './asr-lfm3.ts';
+export {
+  fullTranslateOmlx,
+  toWsRealtimeUrl,
+  resolveKokoroVoice,
+  parseWavHeaderSampleRate,
+  encodeTtsLanguage,
+  LFM3_SPEECH_LANGS,
+} from './full-translate-omlx.ts';
 export { captureInput } from './capture.ts';
 export { outSpeech, sinkPlayback } from './sinks.ts';
 export { humanApprove, type GateHolder, type GateMeta } from './human-approve.ts';
@@ -105,7 +112,7 @@ export function registerFaladorNodes(registry: Registry): Registry {
     .register(llmSplash)
     .register(ttsSts)
     .register(asrTranscript)
-    .register(asrLfm3)
+    .register(fullTranslateOmlx)
     .register(captureInput)
     .register(outSpeech)
     .register(sinkPlayback)

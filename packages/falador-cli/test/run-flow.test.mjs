@@ -389,7 +389,7 @@ test('gate_action com rejectionText registra a mensagem recusada no stream', asy
 test('apps/tui/flows contém os workflows canônicos e todos passam em validateFlow sem modo legado', () => {
   const flowsDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'tui', 'flows');
   const jsonFiles = readdirSync(flowsDir).filter((f) => !f.startsWith('.') && f.endsWith('.json')).sort();
-  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'transcript-translate-speech.json', 'transcript-translate.json', 'transcript.json']);
+  assert.deepEqual(jsonFiles, ['agente-workflows.json', 'entrevista.json', 'especialista-ti.json', 'full-translate-omlx.json', 'transcript-translate-speech-fast.json', 'transcript-translate-speech.json', 'transcript-translate.json', 'transcript.json']);
   const reg = registerFaladorNodes(createRegistry())
     .register(sourceTone)
     .register(pipeDelay)

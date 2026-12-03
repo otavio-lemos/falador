@@ -626,8 +626,10 @@ describe('translate.llm', () => {
       assert.equal(streamClosed, false, 'deve emitir antes do fim do stream SSE');
 
       const outStreams = ctx._emitted.filter((e) => e.port === 'out_stream').map((e) => e.payload as any);
+      const outMetas = ctx._emitted.filter((e) => e.port === 'out_stream').map((e) => e.opts?.meta as any);
       assert.ok(outStreams.some((p) => p.text === 'Olá' && p.final === false), 'deve emitir out_stream parcial "Olá"');
       assert.ok(outStreams.some((p) => p.text === 'Olá mundo' && p.final === false), 'deve emitir out_stream parcial "Olá mundo"');
+      assert.ok(outMetas.every((m) => m?.targetLanguage === 'Portuguese'), 'parciais out_stream devem carregar meta.targetLanguage');
       assert.ok(captions.some((c) => c.text === 'Olá' && c.final === false), 'deve emitir onCaption parcial "Olá"');
       assert.ok(captions.some((c) => c.text === 'Olá mundo' && c.final === false), 'deve emitir onCaption parcial "Olá mundo"');
 

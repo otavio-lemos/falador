@@ -1,11 +1,21 @@
 // Mini-mapa executivo do workflow para o cabeçalho do LiveView.
 // Mostra apenas a cor da categoria + o nome curto de cada componente e os links reais (edges),
-// destacando e ampliando o(s) nó(s) que estiverem em execução no momento.
+// destacando e ampliando o nó(s) que estiverem em execução no momento.
+//
+// O nó unificado full.translate.omlx NÃO aparece como uma caixa só: ele é exibido como os
+// três componentes visíveis que realmente executa (STT → Translate → TTS), com o mesmo nome
+// e a mesma cor dos nós separados dos outros pipelines.
 import { useMemo } from 'react';
 import type { Flow } from '../api';
 import { accentOf } from '../data';
 import { isRaia2Node } from '../flow-utils';
-import { nodeDisplayNames } from '../live-utils';
+import {
+  FULL_STAGE_ACCENT,
+  FULL_STAGE_ORDER,
+  FULL_TRANSLATE_TYPE,
+  fullStageLabel,
+  nodeDisplayNames,
+} from '../live-utils';
 
 interface Props {
   flow: Flow;
@@ -15,6 +25,7 @@ interface Props {
 
 interface PlacedNode {
   id: string;
+  baseId: string;
   label: string;
   accent: string;
   off: boolean;
@@ -24,15 +35,69 @@ interface PlacedNode {
   y: number;
 }
 
+/** Componente visível do mapa: nó real do grafo ou estágio do nó unificado. */
+interface MapNode {
+  id: string;
+  baseId: string;
+  type: string;
+  label: string;
+  accent: string;
+  off: boolean;
+}
+
 export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
   const layout = useMemo(() => {
     const names = nodeDisplayNames(flow.nodes, flow.edges);
     // TODOS os nós, desligados inclusive: o mapa tem que ser o mesmo workflow do Builder.
-    const activeNodes = flow.nodes;
+    const mapNodes: MapNode[] = [];
+    const stagedIds = new Map<string, { first: string; last: string; ids: string[] }>();
+    for (const n of flow.nodes) {
+      const off = n.enabled === false;
+      const num = names.get(n.id)?.number ?? 1;
+      if (n.type === FULL_TRANSLATE_TYPE) {
+        const ids = FULL_STAGE_ORDER.map((st) => `${n.id}#${st}`);
+        FULL_STAGE_ORDER.forEach((st, k) => {
+          mapNodes.push({
+            id: ids[k],
+            baseId: n.id,
+            type: n.type,
+            label: fullStageLabel(st, num),
+            accent: FULL_STAGE_ACCENT[st],
+            off,
+          });
+        });
+        stagedIds.set(n.id, { first: ids[0], last: ids[ids.length - 1], ids });
+      } else {
+        mapNodes.push({
+          id: n.id,
+          baseId: n.id,
+          type: n.type,
+          label: names.get(n.id)?.label ?? n.id,
+          accent: accentOf(n.type),
+          off,
+        });
+      }
+    }
+    const activeNodes = mapNodes;
     const idSet = new Set(activeNodes.map((n) => n.id));
-    const edges = flow.edges
-      .map((e) => ({ from: e.from.split('.')[0], to: e.to.split('.')[0] }))
-      .filter((e) => idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to);
+    // Encadeia os estágios do nó unificado (STT → Translate → TTS) e reconecta as arestas
+    // reais nas pontas da cadeia (quem entra entra no STT; quem sai sai do TTS).
+    const chainEdges: { from: string; to: string }[] = [];
+    for (const [, s] of stagedIds) {
+      for (let k = 0; k < s.ids.length - 1; k += 1) {
+        chainEdges.push({ from: s.ids[k], to: s.ids[k + 1] });
+      }
+    }
+    const edges = [
+      ...flow.edges.map((e) => {
+        const rawFrom = e.from.split('.')[0];
+        const rawTo = e.to.split('.')[0];
+        const f = stagedIds.get(rawFrom);
+        const t = stagedIds.get(rawTo);
+        return { from: f ? f.last : rawFrom, to: t ? t.first : rawTo };
+      }),
+      ...chainEdges,
+    ].filter((e) => idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to);
 
     const hasAgent = activeNodes.some((n) => n.type === 'agent.tools');
     const raia1Nodes = activeNodes.filter((n) => !isRaia2Node(n, hasAgent));
@@ -102,9 +167,10 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
       list.forEach((n, ri) => {
         const pn: PlacedNode = {
           id: n.id,
-          label: names.get(n.id)?.label ?? n.id,
-          accent: accentOf(n.type),
-          off: n.enabled === false,
+          baseId: n.baseId,
+          label: n.label,
+          accent: n.accent,
+          off: n.off,
           col: c,
           row: ri,
           x: padX + c * (nodeW + colGap),
@@ -124,7 +190,7 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
       const startCol = Math.max(1, agentCol - 1);
       const raia2StartY = padY + raia1H + 14;
 
-      const isCapability = (n: typeof raia2Nodes[0]) =>
+      const isCapability = (n: MapNode) =>
         n.type === 'goal.validator' ||
         n.type === 'decision.llm' ||
         n.type === 'human.approve' ||
@@ -132,7 +198,7 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
         n.id === 'gate_humano' ||
         n.id === 'validador_objetivo';
 
-      const capRank = (n: typeof raia2Nodes[0]) => {
+      const capRank = (n: MapNode) => {
         if (n.id === 'decisor_d1' || n.type === 'decision.llm') return 0;
         if (n.id === 'gate_humano' || n.type === 'human.approve') return 1;
         if (n.id === 'validador_objetivo' || n.type === 'goal.validator') return 2;
@@ -150,9 +216,10 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
           maxColUsed = Math.max(maxColUsed, col);
           const pn: PlacedNode = {
             id: n.id,
-            label: names.get(n.id)?.label ?? n.id,
-            accent: accentOf(n.type),
-            off: n.enabled === false,
+            baseId: n.baseId,
+            label: n.label,
+            accent: n.accent,
+            off: n.off,
             col,
             row: maxRows1 + r,
             x: padX + col * (nodeW + colGap),
@@ -172,9 +239,10 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
           maxColUsed = Math.max(maxColUsed, col);
           const pn: PlacedNode = {
             id: n.id,
-            label: names.get(n.id)?.label ?? n.id,
-            accent: accentOf(n.type),
-            off: n.enabled === false,
+            baseId: n.baseId,
+            label: n.label,
+            accent: n.accent,
+            off: n.off,
             col,
             row: maxRows1 + r,
             x: padX + col * (nodeW + colGap),
@@ -227,7 +295,7 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
           const x2 = b.x;
           const y2 = b.y + layout.nodeH / 2;
           const midX = x1 + (x2 - x1) / 2;
-          const isHot = running && (activeNodeIds.has(a.id) || activeNodeIds.has(b.id));
+          const isHot = running && (activeNodeIds.has(a.baseId) || activeNodeIds.has(b.baseId));
           return (
             <path
               key={`${e.from}-${e.to}-${idx}`}
@@ -242,7 +310,7 @@ export function WorkflowMiniMap({ flow, activeNodeIds, running }: Props) {
         })}
 
         {layout.placed.map((n) => {
-          const isActive = running && activeNodeIds.has(n.id);
+          const isActive = running && activeNodeIds.has(n.baseId);
           const opacity = n.off && !isActive ? 0.45 : 1;
           const cx = n.x + layout.nodeW / 2;
           const cy = n.y + layout.nodeH / 2;

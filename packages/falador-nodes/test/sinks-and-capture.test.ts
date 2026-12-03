@@ -168,6 +168,7 @@ describe('out.speech', () => {
     const ctx = makeCtx({
       ttsUrl: `http://127.0.0.1:${port}`,
       voice: 'male',
+      targetLanguage: 'English',
       playbackRate: 1.25,
       player: fakePlayer,
     });
@@ -217,6 +218,7 @@ describe('out.speech', () => {
     const ctx = makeCtx({
       ttsUrl: `http://127.0.0.1:${port}`,
       voice: 'male',
+      targetLanguage: 'English',
       playbackRate: 1.25,
       player: fakePlayer,
     });
@@ -266,6 +268,7 @@ describe('out.speech', () => {
     const ctx = makeCtx({
       ttsUrl: `http://127.0.0.1:${port}`,
       voice: 'male',
+      targetLanguage: 'English',
       playbackRate: 1.25,
       player: fakePlayer,
     });
@@ -315,6 +318,7 @@ describe('out.speech', () => {
     const ctx = makeCtx({
       ttsUrl: `http://127.0.0.1:${port}`,
       voice: 'male',
+      targetLanguage: 'English',
       playbackRate: 1.25,
       player: fakePlayer,
     });
@@ -406,7 +410,7 @@ describe('out.speech', () => {
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as { port: number }).port;
 
-    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
     // Turno A
@@ -459,7 +463,7 @@ describe('out.speech', () => {
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as { port: number }).port;
 
-    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
     await node.onInput('in_stream', {
@@ -516,7 +520,7 @@ describe('out.speech', () => {
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as { port: number }).port;
 
-    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
     await node.onInput('in_stream', {
@@ -564,7 +568,7 @@ describe('out.speech', () => {
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as { port: number }).port;
 
-    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
     await node.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'fala longa', final: true } } as any);
@@ -593,7 +597,7 @@ describe('out.speech', () => {
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const port = (srv.address() as { port: number }).port;
 
-    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+    const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
     const node = outSpeech.create(ctx) as NodeRuntime;
     await node.start();
     await node.onInput('in_txt', { seq: 1, ts: 1, payload: { text: 'falando longo', final: true } } as any);
@@ -1194,7 +1198,7 @@ describe('out.speech — P0/P1 ttsSpeed, activeCtrls, alignNewWords final e dedu
     const port = (srv.address() as { port: number }).port;
 
     try {
-      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
       const node = outSpeech.create(ctx) as NodeRuntime;
       await node.start();
 
@@ -1253,7 +1257,7 @@ describe('out.speech — P0/P1 ttsSpeed, activeCtrls, alignNewWords final e dedu
     const port = (srv.address() as { port: number }).port;
 
     try {
-      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
       const node = outSpeech.create(ctx) as NodeRuntime;
       await node.start();
 
@@ -1311,7 +1315,7 @@ describe('out.speech — P0/P1 ttsSpeed, activeCtrls, alignNewWords final e dedu
     const port = (srv.address() as { port: number }).port;
 
     try {
-      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer });
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, targetLanguage: 'English', player: fakePlayer });
       const node = outSpeech.create(ctx) as NodeRuntime;
       await node.start();
       await Promise.all([
@@ -1323,6 +1327,45 @@ describe('out.speech — P0/P1 ttsSpeed, activeCtrls, alignNewWords final e dedu
       node.onControl?.({ kind: 'interrupt', scope: 'node', reason: 'barge_in' } as any);
       await waitFor(() => abortedCount >= 2, 2000);
       assert.ok(abortedCount >= 2, `esperado >= 2 aborts, recebido ${abortedCount}`);
+      await node.stop('done');
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('usa SEMPRE params.targetLanguage selecionado no Speech e nunca faz auto-detect', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'falador-out-lang-'));
+    const fakePlayer = join(dir, 'play.sh');
+    writeFileSync(fakePlayer, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakePlayer, 0o755);
+    const langsSent: string[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        try { langsSent.push(String(JSON.parse(body).language ?? '')); } catch { /* ignore */ }
+        res.writeHead(200, { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' });
+        res.end(Buffer.alloc(2400, 1));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    try {
+      const ctx = makeCtx({ ttsUrl: `http://127.0.0.1:${port}`, player: fakePlayer, targetLanguage: 'Portuguese' });
+      const node = outSpeech.create(ctx) as NodeRuntime;
+      await node.start();
+      // Texto parece inglês e meta.targetLanguage veio English, mas Speech está fixado em Portuguese
+      await node.onInput('in_txt', {
+        seq: 1,
+        ts: 1,
+        payload: { text: 'OpenShift container platform.', final: true },
+        meta: { targetLanguage: 'English' },
+      } as any);
+      await waitFor(() => langsSent.length >= 1, 2000);
+      assert.equal(langsSent[0], 'Portuguese');
       await node.stop('done');
     } finally {
       srv.closeAllConnections?.();

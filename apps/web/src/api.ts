@@ -70,6 +70,18 @@ export interface ModelsResponse {
 export async function fetchModels(): Promise<ModelsResponse> {
   return (await fetch(`/api/models?_t=${Date.now()}`, { cache: 'no-store' })).json();
 }
+export async function fetchOmlxVoices(model: string): Promise<string[]> {
+  const trimmed = (model ?? '').trim();
+  if (!trimmed || trimmed === '—' || trimmed === '-') return [];
+  try {
+    const r = await fetch(`/api/omlx/voices?model=${encodeURIComponent(trimmed)}`, { cache: 'no-store' });
+    if (!r.ok) return [];
+    const j = (await r.json()) as { voices?: unknown };
+    return Array.isArray(j?.voices) ? j.voices.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 export interface MicInfo { id: number; name: string; sampleRate: number }
 export async function fetchApps(): Promise<string[]> {
   const j = await (await fetch('/api/apps')).json();

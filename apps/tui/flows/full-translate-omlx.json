@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "stopWhenSourcesDone": false,
+  "description": "full translate via oMLX (STT + Translate + TTS)",
+  "nodes": [
+    {
+      "id": "capture1",
+      "type": "capture",
+      "params": {
+        "backend": "sck",
+        "input": "",
+        "isDefault": true
+      }
+    },
+    {
+      "id": "full1",
+      "type": "full.translate.omlx",
+      "params": {
+        "sttModel": "mlx-community--nemotron-3.5-asr-streaming-0.6b",
+        "translateModel": "Hy-MT3-1.8B-MLX-4bit",
+        "ttsModel": "LiquidAI--LFM3-Audio-2B-MLX-8bit",
+        "sourceLanguage": "",
+        "targetLanguage": "Portuguese",
+        "ttsLanguage": "Portuguese",
+        "voice": "male",
+        "ttsSpeed": 1.25
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "capture1.out_wav",
+      "to": "full1.in_wav",
+      "capacity": 32,
+      "overflow": "drop_oldest",
+      "ttlMs": 1500
+    },
+    {
+      "from": "capture1.out_txt",
+      "to": "full1.in_txt",
+      "capacity": 16,
+      "overflow": "block"
+    }
+  ]
+}

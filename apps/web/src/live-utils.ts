@@ -1,7 +1,7 @@
 // Deriva as ETAPAS do workflow (dropdowns por etapa da tela de execução) e
 // classifica os sinks de legenda em transcrição (alimentado pelo ASR) vs sugestão.
 import type { Flow, ContextDoc } from './api';
-import { accentOf, isAsrLfm3Model, isOmniModel, runtimePortOfNode, shortNodeName } from './data';
+import { accentOf, isOmniModel, runtimePortOfNode, shortNodeName } from './data';
 
 export interface Stage {
   key: string;
@@ -13,7 +13,6 @@ export interface Stage {
   kind:
     | 'app'
     | 'model-asr'
-    | 'model-asr-lfm3'
     | 'static'
     | 'model-llm'
     | 'model-translate'
@@ -36,8 +35,12 @@ export interface Stage {
   secondaryKind?: 'language-optional' | 'language-required' | 'transport' | 'app' | 'mic' | 'chat' | 'asr-model' | 'voice';
   secondaryValue?: string;
   tertiaryParam?: string;
-  tertiaryKind?: 'task-mode' | 'language-optional' | 'language-required' | 'playback-rate';
+  tertiaryKind?: 'task-mode' | 'language-optional' | 'language-required' | 'playback-rate' | 'voice';
   tertiaryValue?: string;
+  quaternaryParam?: string;
+  quaternaryKind?: 'playback-rate';
+  quaternaryValue?: string;
+  quaternaryLabel?: string;
   secondaryLabel?: string;
   /** Modo do nó asr.transcript (stream/full), quando o stage representa o modelo dele. */
   mode?: string;
@@ -45,6 +48,30 @@ export interface Stage {
 
 export const DEFAULT_LLM_MODEL = 'LiquidAI--LFM3-1.7B-MLX-4bit';
 export const DEFAULT_DECISION_MODEL = 'd1-2B-MLX-4bit';
+
+// ---------------------------------------------------------------------------
+// Nó unificado full.translate.omlx: 1 nó, 3 COMPONENTES VISÍVEIS (STT → Translate → TTS).
+// Nome e cor de cada estágio são os MESMOS dos nós separados em qualquer outro pipeline:
+// STT = asr.transcript, Translate = translate.llm, TTS = out.speech.
+// ---------------------------------------------------------------------------
+export type FullStage = 'stt' | 'translate' | 'tts';
+export const FULL_TRANSLATE_TYPE = 'full.translate.omlx';
+export const FULL_STAGE_LABEL: Record<FullStage, string> = {
+  stt: 'STT',
+  translate: 'Translate',
+  tts: 'TTS',
+};
+export const FULL_STAGE_ACCENT: Record<FullStage, string> = {
+  stt: accentOf('asr.transcript'),
+  translate: accentOf('translate.llm'),
+  tts: accentOf('out.speech'),
+};
+export const FULL_STAGE_ORDER: FullStage[] = ['stt', 'translate', 'tts'];
+
+/** Nome exibido do estágio com o número da instância do nó (ex.: 'STT 1', 'Translate 1', 'TTS 1'). */
+export function fullStageLabel(stage: FullStage, number: number): string {
+  return `${FULL_STAGE_LABEL[stage]} ${number}`;
+}
 
 const LANG_OPTION_LABELS: Record<string, string> = {
   Portuguese: 'Português',
@@ -104,7 +131,13 @@ const LANG_OPTION_LABELS: Record<string, string> = {
   Afrikaans: 'Africâner',
 };
 
-const AUDIO_LANG_IDS = ['Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Japanese', 'Korean', 'Chinese'];
+// Idiomas de FALA aceitos pelo LFM3-Audio/LFM3-Omni (oMLX `engine/lfm3_speech.py`).
+// Fora desta lista o servidor responde 500 — por isso a UI só oferece estes.
+const AUDIO_LANG_IDS = [
+  'Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Dutch', 'Polish',
+  'Danish', 'Finnish', 'Swedish', 'Turkish', 'Arabic', 'Greek', 'Hebrew', 'Japanese',
+  'Korean', 'Chinese',
+];
 const LFM_TEXT_LANG_IDS = [
   'Portuguese', 'English', 'Spanish', 'French', 'German', 'Italian', 'Dutch', 'Polish',
   'Russian', 'Chinese', 'Japanese', 'Korean', 'Arabic', 'Hindi', 'Turkish', 'Vietnamese',
@@ -249,22 +282,37 @@ export function deriveStages(flow: Flow): Stage[] {
           : String(p.ttsUrl ?? '').includes(':8092')
             ? 'LFM3-Omni-2B-MLX-8bit'
             : 'LiquidAI--LFM3-Audio-2B-MLX-8bit';
+      const speechLang =
+        typeof p.targetLanguage === 'string' &&
+        p.targetLanguage.trim() &&
+        p.targetLanguage.trim() !== '-' &&
+        p.targetLanguage.trim() !== '—'
+          ? p.targetLanguage.trim()
+          : 'Portuguese';
+      const isKokoroModel = resolvedModel.toLowerCase().includes('kokoro');
+      const speechRate = isKokoroModel
+        ? (p.ttsSpeed ?? (p.playbackRate !== undefined && p.playbackRate !== 1 ? p.playbackRate : 1.25))
+        : (p.playbackRate ?? 1.25);
       out.push({
         key: `speech-${n.id}`,
-        label: 'Speech',
-        accent: accentOf(n.type),
+        label: FULL_STAGE_LABEL.tts,
+        accent: FULL_STAGE_ACCENT.tts,
         nodeId: n.id,
         nodeType: n.type,
         param: 'model',
         kind: 'model-tts',
         value: resolvedModel,
-        secondaryParam: 'voice',
-        secondaryKind: 'voice',
-        secondaryValue: String(p.voice ?? 'female'),
-        secondaryLabel: 'Voz',
-        tertiaryParam: 'playbackRate',
-        tertiaryKind: 'playback-rate',
-        tertiaryValue: String(p.playbackRate ?? 1.25),
+        secondaryParam: 'targetLanguage',
+        secondaryKind: 'language-required',
+        secondaryValue: speechLang,
+        secondaryLabel: 'Idioma',
+        tertiaryParam: 'voice',
+        tertiaryKind: 'voice',
+        tertiaryValue: String(p.voice ?? 'female'),
+        quaternaryParam: isKokoroModel ? 'ttsSpeed' : 'playbackRate',
+        quaternaryKind: 'playback-rate',
+        quaternaryValue: String(speechRate),
+        quaternaryLabel: 'Velocidade',
       });
     } else if (n.type === 'sink.playback') {
       out.push({
@@ -280,8 +328,8 @@ export function deriveStages(flow: Flow): Stage[] {
     } else if (n.type === 'asr.transcript') {
       out.push({
         key: `asr-${n.id}`,
-        label: 'Transcription',
-        accent: accentOf(n.type),
+        label: FULL_STAGE_LABEL.stt,
+        accent: FULL_STAGE_ACCENT.stt,
         nodeId: n.id,
         nodeType: n.type,
         param: 'mode',
@@ -292,23 +340,71 @@ export function deriveStages(flow: Flow): Stage[] {
         secondaryLabel: 'Modelo',
         secondaryValue: String(p.model ?? ''),
       });
-    } else if (n.type === 'asr.realtime.translate') {
-      out.push({
-        key: `asr-lfm3-${n.id}`,
-        label: 'Speech Translation',
-        accent: accentOf(n.type),
-        nodeId: n.id,
-        nodeType: n.type,
-        param: 'model',
-        kind: 'model-asr-lfm3',
-        value: String(p.model ?? 'LiquidAI--LFM3-Audio-2B-MLX-8bit'),
-        secondaryParam: 'targetLanguage',
-        secondaryKind: 'language-optional',
-        secondaryValue: p.targetLanguage !== undefined
-          ? normalizeOptionalLang(p.targetLanguage)
-          : (p.instruction ? 'Portuguese' : ''),
-        secondaryLabel: 'Idioma',
-      });
+    } else if (n.type === 'full.translate.omlx') {
+      const ftoTargetLang =
+        typeof p.targetLanguage === 'string' &&
+        p.targetLanguage.trim() &&
+        p.targetLanguage.trim() !== '-' &&
+        p.targetLanguage.trim() !== '—'
+          ? p.targetLanguage.trim()
+          : 'Portuguese';
+      const rawTts = typeof p.ttsModel === 'string' ? p.ttsModel.trim() : '';
+      const ftoTtsModel = !rawTts || rawTts === '-' || rawTts === '—' ? '—' : rawTts;
+      out.push(
+        {
+          key: `fto-stt-${n.id}`,
+          label: FULL_STAGE_LABEL.stt,
+          accent: FULL_STAGE_ACCENT.stt,
+          nodeId: n.id,
+          nodeType: n.type,
+          param: 'sttModel',
+          kind: 'model-asr',
+          value: String(p.sttModel ?? 'mlx-community--nemotron-3.5-asr-streaming-0.6b'),
+          secondaryParam: 'sourceLanguage',
+          secondaryKind: 'language-optional',
+          secondaryValue: normalizeOptionalLang(p.sourceLanguage),
+          secondaryLabel: 'Lang in',
+        },
+        {
+          key: `fto-tr-${n.id}`,
+          label: FULL_STAGE_LABEL.translate,
+          accent: FULL_STAGE_ACCENT.translate,
+          nodeId: n.id,
+          nodeType: n.type,
+          param: 'translateModel',
+          kind: 'model-translate',
+          value: String(p.translateModel ?? 'Hy-MT3-1.8B-MLX-4bit'),
+          secondaryParam: 'targetLanguage',
+          secondaryKind: 'language-required',
+          secondaryValue: ftoTargetLang,
+          secondaryLabel: 'Idioma',
+        },
+        {
+          key: `fto-tts-${n.id}`,
+          label: FULL_STAGE_LABEL.tts,
+          accent: FULL_STAGE_ACCENT.tts,
+          nodeId: n.id,
+          nodeType: n.type,
+          param: 'ttsModel',
+          kind: 'model-tts',
+          value: ftoTtsModel,
+          // Idioma da fala: escolha direta na hora (vazio = herda targetLanguage).
+          secondaryParam: 'ttsLanguage',
+          secondaryKind: 'language-required',
+          secondaryValue:
+            typeof p.ttsLanguage === 'string' && p.ttsLanguage.trim()
+              ? p.ttsLanguage.trim()
+              : ftoTargetLang,
+          secondaryLabel: 'Idioma',
+          tertiaryParam: 'voice',
+          tertiaryKind: 'voice',
+          tertiaryValue: String(p.voice ?? 'female'),
+          quaternaryParam: 'ttsSpeed',
+          quaternaryKind: 'playback-rate',
+          quaternaryValue: String(p.ttsSpeed ?? 1.25),
+          quaternaryLabel: 'Velocidade',
+        },
+      );
     } else if (n.type === 'translate.llm') {
       out.push({
         key: `translate-${n.id}`,
@@ -552,7 +648,7 @@ export function deriveStages(flow: Flow): Stage[] {
 
   const STAGE_ORDER: Record<string, number> = {
     'Input': 10,
-    'Transcription': 20,
+    'STT': 22,
     'Speech Translation': 25,
     'Agent': 30,
     'LLM': 32,
@@ -653,7 +749,7 @@ export function inferOutputLanguage(flow: Flow, outputNodeId: string): string {
     seen.add(id);
     const n = byId.get(id);
     if (!n) continue;
-    if ((n.type === 'translate.llm' || n.type === 'llm.omlx' || n.type === 'asr.realtime.translate') && typeof n.params?.targetLanguage === 'string') {
+    if ((n.type === 'translate.llm' || n.type === 'llm.omlx' || n.type === 'full.translate.omlx') && typeof n.params?.targetLanguage === 'string') {
       const lang = n.params.targetLanguage.trim();
       if (lang && lang !== '-' && lang !== '—') return lang;
     }
@@ -677,6 +773,10 @@ export function classifySinks(flow: Flow): { transcription: Set<string>; suggest
   const transcription = new Set<string>();
   const suggestion = new Set<string>();
   for (const n of flow.nodes) {
+    if (n.type === 'full.translate.omlx') {
+      suggestion.add(n.id);
+      continue;
+    }
     if (n.type !== 'out.speech') continue;
     const src = directParent.get(n.id) ?? '';
     if (asrIds.has(src)) {
@@ -740,7 +840,7 @@ export function isStsModel(id: string, modelType?: string): boolean {
 export function isVoiceOutputModel(id: string, modelType?: string): boolean {
   if (/\.gguf$|gguf/i.test(id)) return false;
   if (modelType === 'audio_stt') return false;
-  return isTtsModel(id, modelType) || isStsModel(id, modelType) || isAsrLfm3Model(id);
+  return isTtsModel(id, modelType) || isStsModel(id, modelType) || isOmniModel(id);
 }
 
 // Decisão (System-1, d1, Laya): roteamento calibrado (/v1/systemone), NÃO gera texto via chat.
@@ -809,16 +909,20 @@ export function sanitizeFlow(
         }
         return n;
       }
-      // Sincroniza URL do Speech Translation com o modelo: Omni → :8092, Audio → :8091.
-      // Só mexe em URL padrão (ausente ou :8091/:8092); endpoint customizado fica intacto.
-      if (n.type === 'asr.realtime.translate' && typeof n.params.model === 'string') {
-        const curUrl = typeof n.params.url === 'string' ? n.params.url : undefined;
-        if (curUrl === undefined || curUrl === 'http://127.0.0.1:8091' || curUrl === 'http://127.0.0.1:8092') {
-          const nextUrl = isOmniModel(n.params.model) ? 'http://127.0.0.1:8092' : 'http://127.0.0.1:8091';
-          if (curUrl !== nextUrl) {
-            return { ...n, params: { ...n.params, url: nextUrl } };
+      if (n.type === 'full.translate.omlx') {
+        const nextParams = { ...n.params };
+        let changed = false;
+        for (const key of ['sttModel', 'translateModel', 'ttsModel'] as const) {
+          const cur = typeof n.params[key] === 'string' ? (n.params[key] as string).trim() : '';
+          if (cur && cur !== '-' && cur !== '—') {
+            const resolved = resolveExactId(cur);
+            if (resolved && resolved !== n.params[key]) {
+              nextParams[key] = resolved;
+              changed = true;
+            }
           }
         }
+        return changed ? { ...n, params: nextParams } : n;
       }
       return n;
     }),

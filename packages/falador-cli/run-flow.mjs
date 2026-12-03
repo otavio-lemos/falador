@@ -169,7 +169,7 @@ async function main() {
   }
 
   for (const n of flow.nodes ?? []) {
-    if (n.type === 'out.speech' || n.type === 'sink.playback') {
+    if (n.type === 'out.speech' || n.type === 'sink.playback' || n.type === 'full.translate.omlx') {
       const cur = flow.bindings[n.id] ?? {};
       flow.bindings[n.id] = {
         ...cur,
@@ -198,6 +198,7 @@ async function main() {
           type: 'caption',
           nodeId: n.id,
           ...(isStt ? { kind: 'stt' } : {}),
+          ...(cap.stage ? { stage: cap.stage } : {}),
           text: cap.text,
           final: cap.final,
           ...(cap.trace ? { trace: cap.trace } : {}),
@@ -211,7 +212,7 @@ async function main() {
   // chatbox interativo (input.chat e capture): envia prompts digitados para os nós
   const chatSenders = new Map(); // nodeId -> (text: string) => Promise<void>
   for (const n of flow.nodes ?? []) {
-    if (n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools') {
+    if (n.type === 'llm.omlx' || n.type === 'translate.llm' || n.type === 'agent.tools' || n.type === 'full.translate.omlx') {
       flow.bindings[n.id] = {
         ...(flow.bindings[n.id] ?? {}),
         __registerReset: (fn) => { resetters.set(n.id, fn); },

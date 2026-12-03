@@ -80,17 +80,17 @@ def _kokoro_lang_code(language: str) -> str:
     low = (language or "English").strip().lower()
     if "british" in low or low in ("en-gb", "uk"):
         return "b"
-    if "portuguese" in low or low in ("pt", "pt-br", "pt-pt"):
+    if "portuguese" in low or "português" in low or "portugues" in low or low in ("pt", "pt-br", "pt-pt"):
         return "p"
-    if "spanish" in low or low == "es":
+    if "spanish" in low or "espanhol" in low or low == "es":
         return "e"
-    if "french" in low or low == "fr":
+    if "french" in low or "francês" in low or "frances" in low or low == "fr":
         return "f"
-    if "italian" in low or low == "it":
+    if "italian" in low or "italiano" in low or low == "it":
         return "i"
-    if "japanese" in low or low == "ja":
+    if "japanese" in low or "japonês" in low or "japones" in low or low == "ja":
         return "j"
-    if "chinese" in low or "mandarin" in low or low == "zh":
+    if "chinese" in low or "chinês" in low or "chines" in low or "mandarin" in low or low == "zh":
         return "z"
     if "hindi" in low or low == "hi":
         return "h"

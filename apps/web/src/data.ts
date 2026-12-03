@@ -13,13 +13,13 @@ export interface Category {
 
 export const CATEGORIES: Category[] = [
   { id: 'input', label: 'Input', emoji: '🎙️', accent: '#22d3ee', nodes: ['capture'] },
-  { id: 'transcricao', label: 'Transcription', emoji: '💡', accent: '#14b8a6', nodes: ['asr.transcript'] },
-  // Omni/mlx-vlm tem executor e porta próprios (:8092) — cor distinta do mlx-audio (:8090/:8091).
-  { id: 'omni', label: 'Speech Translation', emoji: '🌐', accent: '#3b82f6', nodes: ['asr.realtime.translate'] },
+  { id: 'transcricao', label: 'STT', emoji: '💡', accent: '#14b8a6', nodes: ['asr.transcript'] },
+  // Nó unificado no oMLX (:8080): STT + Translate + TTS sobre um único EnginePool.
+  { id: 'omni', label: 'Speech Translation', emoji: '🌐', accent: '#3b82f6', nodes: ['full.translate.omlx'] },
   { id: 'pensar', label: 'Reasoning', emoji: '🧠', accent: '#8b5cf6', nodes: ['llm.omlx', 'translate.llm', 'llm.splash'] },
   { id: 'decidir', label: 'Routing', emoji: '🔀', accent: '#f59e0b', nodes: ['turn.detector', 'decision.llm', 'human.approve', 'goal.validator'] },
   { id: 'acoes', label: 'Actions / Connectors', emoji: '⚡', accent: '#f97316', nodes: ['exec.command', 'rag.search', 'tool.mcp', 'tool.workflow', 'tool.web_search', 'tool.crawler', 'agent.tools'] },
-  { id: 'output', label: 'Speech', emoji: '🗣️', accent: '#ec4899', nodes: ['out.speech'] },
+  { id: 'output', label: 'TTS', emoji: '🗣️', accent: '#ec4899', nodes: ['out.speech'] },
   { id: 'teste', label: 'Testing', emoji: '🔧', accent: '#9ca3af', nodes: ['source.tone', 'pipe.delay', 'pipe.parcs', 'sink.collect'], collapsible: true },
 ];
 
@@ -33,7 +33,7 @@ export const NODE_META: Record<string, NodeMeta> = {
   'capture': { title: 'Input', subtitle: 'Aplicações · Microfone · Chat', desc: 'Única entrada: Aplicações, Microfone ou Chat' },
   'input.chat':    { title: 'Chat Input', subtitle: 'Entrada escrita interativa', desc: 'Campo de prompt para escrever e ligar em nós de texto' },
   'asr.transcript':  { title: 'Speech to Text (STT)', subtitle: 'Automatic Speech Recognition', desc: 'Converte fala em texto enquanto o outro fala' },
-  'asr.realtime.translate':      { title: 'Speech Translation (S2ST)', subtitle: 'LFM3-Audio', desc: 'Ouve e já traduz sem etapa extra de texto' },
+  'full.translate.omlx': { title: 'Full Translate (oMLX)', subtitle: 'STT + Translate + TTS · oMLX :8080', desc: 'Transcrição, tradução e fala em um único servidor oMLX' },
   'llm.omlx':      { title: 'LLM', subtitle: 'Sugestão · Tradução · Resposta', desc: 'Recebe texto e gera resposta, tradução ou sugestão' },
   'translate.llm': { title: 'Translate', subtitle: 'LLM Translate', desc: 'Traduz texto em stream ou completo; selecione — para passthrough' },
   'llm.splash':    { title: 'LLM (Splash)', subtitle: 'Modelo GGUF via Splash', desc: 'LLM genérico via engine externo Splash (GGUF)' },
@@ -49,7 +49,7 @@ export const NODE_META: Record<string, NodeMeta> = {
   'tool.web_search': { title: 'Web Search', subtitle: 'DuckDuckGo · anti-SSRF', desc: 'Pesquisa externa e leitura de documentação pública com proteção anti-SSRF' },
   'tool.crawler':  { title: 'Crawler', subtitle: 'HTML · BFS · anti-SSRF', desc: 'Raspa páginas ou faz crawl em sites com limite e proteção anti-SSRF' },
   'tts.sts':       { title: 'Text to Speech', subtitle: 'EN / PT', desc: 'Converte texto em fala sintetizada' },
-  'out.speech':   { title: 'Speech', subtitle: 'Text to Speech', desc: 'Converte o texto recebido em voz sintetizada em tempo real' },
+  'out.speech':   { title: 'TTS', subtitle: 'Text to Speech', desc: 'Converte o texto recebido em voz sintetizada em tempo real' },
   'sink.playback': { title: 'Audio Playback', subtitle: 'Áudio sintetizado', desc: 'Toca o áudio no seu dispositivo' },
   'source.tone':   { title: 'Test Source', subtitle: 'Gera texto sintético', desc: 'Fonte de dados para testar o fluxo' },
   'pipe.delay':    { title: 'Delay', subtitle: 'Atrasa mensagens', desc: 'Introduz um delay configurável' },
@@ -69,8 +69,9 @@ export function accentOf(type: string): string {
 export const SHORT_NAMES: Record<string, string> = {
   'capture': 'Input',
   'input.chat': 'Chat',
-  'asr.transcript': 'Transcription',
-  'asr.realtime.translate': 'Speech Translation',
+  'asr.transcript': 'STT',
+  // Um nó, três componentes visíveis (STT → Translate → TTS): o nome do nó é composto.
+  'full.translate.omlx': 'STT + Translate + TTS',
   'llm.omlx': 'LLM',
   'translate.llm': 'Translate',
   'llm.splash': 'LLM (Splash)',
@@ -86,7 +87,7 @@ export const SHORT_NAMES: Record<string, string> = {
   'tool.web_search': 'Web',
   'tool.crawler': 'Crawler',
   'tts.sts': 'TTS',
-  'out.speech': 'Speech',
+  'out.speech': 'TTS',
   'sink.playback': 'Playback',
   'source.tone': 'Test Source',
   'pipe.delay': 'Delay',
@@ -102,6 +103,7 @@ export function shortNodeName(type: string, id: string, params?: Record<string, 
 
 export function serviceOfNode(type: string, params?: Record<string, unknown>): 'web' | 'asr' | 'omlx' | 'tts' | 'omni' | 'splash' {
   if (type === 'asr.transcript') return 'asr';
+  if (type === 'full.translate.omlx') return 'omlx';
   if (
     type === 'llm.omlx' ||
     type === 'translate.llm' ||
@@ -115,7 +117,7 @@ export function serviceOfNode(type: string, params?: Record<string, unknown>): '
   if (type === 'llm.splash') {
     return 'splash';
   }
-  if (type === 'tts.sts' || type === 'asr.realtime.translate') {
+  if (type === 'tts.sts') {
     return String(params?.url ?? '').includes(':8092') || isOmniModel(String(params?.model ?? '')) ? 'omni' : 'tts';
   }
   if (type === 'out.speech') {
@@ -124,16 +126,12 @@ export function serviceOfNode(type: string, params?: Record<string, unknown>): '
   return 'web';
 }
 
-/** Modelos aceitos por asr.realtime.translate: LFM3-Audio (:8091) e LFM3-Omni (:8092). */
-export function isAsrLfm3Model(id: string): boolean {
-  return /lfm.*(audio|omni)/i.test(id);
-}
 export function isOmniModel(id: string): boolean {
   return /lfm.*omni/i.test(id);
 }
 
 /** Runtime + porta REAL do serviço usado pelo nó, para exibir no Runner bar e nos logs.
- *  `params` é necessário: asr.realtime.translate/tts.sts/out.speech podem apontar para :8092 (mlx-vlm/Omni)
+ *  `params` é necessário: tts.sts/out.speech podem apontar para :8092 (mlx-vlm/Omni)
  *  em vez de :8091 (mlx-audio) — sem isso o Omni aparecia como mlx-audio. */
 export function runtimePortOfNode(type: string, params?: Record<string, unknown>): string {
   const svc = serviceOfNode(type, params);
@@ -266,17 +264,23 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
     bargeInDebounceMs: { help: 'duração mínima de fala sustentada (ms) para disparar interrupt (filtra ruído)', def: '300', control: 'slider', min: 50, max: 1500, step: 50, unit: 'ms' },
     outputRequired: { help: 'exige conexão na porta de saída out (OFF = funciona sem nó Output)', def: 'false', control: 'toggle' },
   },
-  'asr.realtime.translate': {
-    url: { help: 'sidecar de tradução (POST /asr-translate)', def: 'http://127.0.0.1:8091' },
-    model: { help: 'modelo multimodal LFM3-Audio', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
-    sourceLanguage: { help: 'idioma de entrada (opcional — ajuda o modelo a traduzir melhor)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
-    targetLanguage: { help: 'idioma de saída (vazio = só transcreve no idioma original)', def: '', control: 'dropdown', options: [{ val: '', label: '— (só transcrever)' }, ...LANGS] },
-    instruction: { help: 'instrução enviada ao LFM3-Audio com o áudio', def: 'Transcribe and translate to Brazilian Portuguese…', control: 'textarea' },
-    sampleRateHz: { help: 'sample rate do PCM (Hz)', def: '16000', control: 'slider', min: 8000, max: 48000, step: 8000, unit: 'Hz' },
-    flushSec: { help: 'janela de tradução (s). Janela que corta a frase faz o modelo transcrever em vez de traduzir — use ≥ duração da fala', def: '30', control: 'slider', min: 3, max: 60, step: 1, unit: 's' },
-    timeoutMs: { help: 'timeout de cada tradução (ms)', def: '120000' },
-    maxTranslateChars: { help: 'corta a tradução em N caracteres', def: '4000' },
-    outputRequired: { help: 'exige conexão na porta de saída out (OFF = funciona sem nó Output)', def: 'false', control: 'toggle' },
+  'full.translate.omlx': {
+    sttModel: { help: 'modelo STT realtime no oMLX (WS /v1/audio/transcriptions/realtime)', def: 'mlx-community--nemotron-3.5-asr-streaming-0.6b', control: 'model' },
+    translateModel: { help: 'modelo de tradução/LLM no oMLX (/v1/chat/completions)', def: 'Hy-MT3-1.8B-MLX-4bit', control: 'model' },
+    ttsModel: { help: 'modelo TTS no oMLX (/v1/audio/speech) ou — para só legenda', def: 'mlx-community--Kokoro-82M-bf16', control: 'model' },
+    sourceLanguage: { help: 'idioma de entrada (vazio = auto-detect na origem)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
+    targetLanguage: { help: 'idioma de saída da tradução (sem auto-detect)', def: 'Portuguese', control: 'dropdown', options: LANGS },
+    ttsLanguage: { help: 'idioma da FALA (escolha direta na hora; vazio = segue targetLanguage). A lista é a do modelo TTS: LFM3-Audio fala 18 idiomas', def: 'Portuguese', control: 'dropdown', options: LANGS },
+    voice: { help: 'voz do modelo TTS (dinâmica via /api/omlx/voices)', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
+    ttsSpeed: { help: 'velocidade da fala (1.0 = normal; >1 reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
+    waitK: { help: 'palavras mínimas antes de iniciar tradução streaming (Wait-k)', def: '3', control: 'slider', min: 1, max: 12, step: 1 },
+    minIntervalMs: { help: 'intervalo mínimo entre traduções parciais (ms)', def: '200', control: 'slider', min: 50, max: 2000, step: 50, unit: 'ms' },
+    silenceFlushMs: { help: 'tempo de inatividade de delta para fechar segmento STT (ms)', def: '600', control: 'slider', min: 200, max: 3000, step: 100, unit: 'ms' },
+    maxQueue: { help: 'máximo de falas pendentes na fila TTS', def: '3', control: 'slider', min: 1, max: 8, step: 1 },
+    temperature: { help: 'criatividade da tradução (0 = determinístico)', def: '0', control: 'slider', min: 0, max: 1, step: 0.05 },
+    maxTokens: { help: 'máximo de tokens gerados por tradução', def: '256', control: 'slider', min: 32, max: 1024, step: 32 },
+    logprobThreshold: { help: 'limiar mínimo de confiança/logprob para aceitar segmento STT', def: '0.45', control: 'slider', min: 0, max: 1, step: 0.05 },
+    baseUrl: { help: 'servidor oMLX unificado (STT + Translate + TTS)', def: 'http://127.0.0.1:8080', control: 'text' },
   },
   'translate.llm': {
     model: { help: 'modelo tradutor (MLX safetensors ou GGUF)', def: 'Hy-MT2-1.8B-8bit', control: 'model' },
@@ -461,7 +465,7 @@ export const PARAM_HELP: Record<string, Record<string, ParamDoc>> = {
   'out.speech': {
     model: { help: 'modelo de voz TTS (ex.: LFM3-Audio, LFM3-Omni, Kokoro)', def: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', control: 'model' },
     voice: { help: 'voz do modelo TTS', def: 'female', control: 'dropdown', options: [{ val: 'female', label: 'female' }, { val: 'male', label: 'male' }] },
-    targetLanguage: { help: 'idioma da fala (vazio = auto-detect do translate/texto)', def: '', control: 'dropdown', options: [{ val: '', label: '— (auto-detect)' }, ...LANGS] },
+    targetLanguage: { help: 'idioma da fala (seleção direta — sem detecção automática)', def: 'Portuguese', control: 'dropdown', options: LANGS },
     playbackRate: { help: 'velocidade da fala (1.0 = normal; >1 reduz atraso)', def: '1.25', control: 'slider', min: 0.75, max: 2, step: 0.05 },
   },
   'sink.playback': {

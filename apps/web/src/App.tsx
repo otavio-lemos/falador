@@ -9,7 +9,7 @@ import { BuilderView } from './views/BuilderView';
 import { LiveView } from './views/LiveView';
 import { PromptFaladorPopupPage } from './pages/PromptFaladorPopupPage';
 import { useRunner } from './useRunner';
-import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchMics, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, fetchServiceStatus, type Catalog, type Flow, type ContextDoc, type ServiceStatusMap } from './api';
+import { fetchCatalog, fetchFlows, fetchFlow, fetchModels, fetchApps, fetchMics, fetchContext, saveFlow, deleteFlow, uploadDoc, removeDoc, clearLogs, resetHistory, fetchServiceStatus, type Catalog, type Flow, type ContextDoc, type ModelsResponse, type ServiceStatusMap } from './api';
 import { isOmniModel, serviceOfNode } from './data';
 import { applyContext, inferOutputLanguage, isDecisionModel, resolveDefaultNodeId, sanitizeFlow } from './live-utils';
 
@@ -59,7 +59,10 @@ function modeFromFlow(f: Flow): InputMode {
 
 function outputModeFromFlow(f: Flow): OutputMode {
   const out = f.nodes.find((n) => n.type === 'out.speech' && n.enabled !== false);
-  return out ? 'speak' : 'write';
+  if (out) return 'speak';
+  const fto = f.nodes.find((n) => n.type === 'full.translate.omlx' && n.enabled !== false);
+  const tts = typeof fto?.params?.ttsModel === 'string' ? fto.params.ttsModel.trim() : '';
+  return tts && tts !== '-' && tts !== '—' ? 'speak' : 'write';
 }
 
 function scenarioLabel(name: string): string {
@@ -108,7 +111,7 @@ export function App() {
   const [readyFlow, setReadyFlow] = useState<string | null>(null);
   const [editFlowOpen, setEditFlowOpen] = useState(false);
   const [liveFlow, setLiveFlow] = useState<Flow | null>(null);
-  const [models, setModels] = useState<{ omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] }>({ omlx: [], cache: [] });
+  const [models, setModels] = useState<ModelsResponse>({ omlx: [], cache: [] });
   const [apps, setApps] = useState<string[]>([]);
   const [mics, setMics] = useState<{ id: number; name: string; sampleRate: number }[]>([]);
   const [contextDocs, setContextDocs] = useState<ContextDoc[]>([]);
@@ -118,7 +121,7 @@ export function App() {
   const actionsRef = useRef<{ getFlow: () => Flow; save: () => void } | null>(null);
   const seenAgentStepsRef = useRef(0);
 
-  const syncModels = useCallback((next: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] }) => {
+  const syncModels = useCallback((next: ModelsResponse) => {
     setModels((prev) => {
       if (
         prev.omlx.length === next.omlx.length &&
@@ -195,7 +198,7 @@ export function App() {
 
   const applyInputMode = (f: Flow, mode: InputMode, targetNodeId?: string): Flow => {
     const targetId = targetNodeId ?? resolveDefaultNodeId(f, 'capture');
-    const asrTurnTypes = new Set(['asr.transcript', 'asr.realtime.translate', 'turn.detector']);
+    const asrTurnTypes = new Set(['asr.transcript', 'full.translate.omlx', 'turn.detector']);
     const asrTurnIds = new Set(f.nodes.filter((n) => asrTurnTypes.has(n.type)).map((n) => n.id));
     const voiceOnlySinkIds = new Set<string>();
     for (const n of f.nodes) {
@@ -543,7 +546,7 @@ export function App() {
     const sourceNode = liveFlow.nodes.find((n) => n.id === nodeId);
     const syncSinkLang =
       sourceNode &&
-      (sourceNode.type === 'asr.realtime.translate' || sourceNode.type === 'translate.llm' || sourceNode.type === 'llm.omlx') &&
+      (sourceNode.type === 'full.translate.omlx' || sourceNode.type === 'translate.llm' || sourceNode.type === 'llm.omlx') &&
       param === 'targetLanguage' &&
       typeof value === 'string' &&
       value.trim() !== '' &&
@@ -557,7 +560,7 @@ export function App() {
         if (n.id !== nodeId) {
           return n;
         }
-        // Dropdown do Carbon devolve id string; params numéricos (maxResults/topK/maxPages)
+        // Dropdown do Carbon devolve id string; params numéricos (maxResults/topK/maxPages/ttsSpeed)
         // precisam virar number senão o validateFlow do motor rejeita o run.
         const prev = n.params[param];
         let coerced =
@@ -575,16 +578,6 @@ export function App() {
         if (n.type === 'decision.llm' && param === 'model') {
           nextParams.mode = isDecisionModel(String(value)) ? 'systemone' : 'chat';
         }
-        if (n.type === 'asr.realtime.translate' && param === 'targetLanguage') {
-          delete nextParams.instruction;
-        }
-        // Trocar o modelo do Speech Translation muda o executor: Omni = :8092 (mlx-vlm),
-        // LFM3-Audio = :8091 (mlx-audio). Só mexe em URL padrão; endpoint customizado fica.
-        // url === undefined (não consta no JSON) é tratado como default :8091.
-        if (n.type === 'asr.realtime.translate' && param === 'model' && typeof value === 'string' &&
-            (nextParams.url === undefined || nextParams.url === 'http://127.0.0.1:8091' || nextParams.url === 'http://127.0.0.1:8092')) {
-          nextParams.url = isOmniModel(value) ? 'http://127.0.0.1:8092' : 'http://127.0.0.1:8091';
-        }
         if (n.type === 'llm.omlx' && param === 'targetLanguage') {
           delete nextParams.template;
         }
@@ -592,7 +585,7 @@ export function App() {
       }),
     };
     setLiveFlow(next);
-    if (runner.running) startWithContext(next);
+    if (runner.running) startWithContext(next, currentFlow);
   };
   const onRegenerate = () => { if (liveFlow && runner.running) startWithContext(liveFlow); };
   const onExit = () => { handleStop(); };

@@ -1258,6 +1258,29 @@ function parseServiceNames(raw) {
     const translation = readTranslationModels(omlx, cache);
     return json(res, 200, { omlx, cache, details, streaming, translation }, { 'Cache-Control': 'no-store' }), true;
   }
+  if (pathname === '/api/omlx/voices' && req.method === 'GET') {
+    const noStore = { 'Cache-Control': 'no-store' };
+    const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
+    const model = String(u.searchParams.get('model') ?? '').trim();
+    if (!model || model === '—' || model === '-') {
+      return json(res, 200, { model: '', voices: [] }, noStore), true;
+    }
+    const voices = await new Promise((resolve) => {
+      let out = '';
+      const h = omlxGet(`${getOmlxUrl()}/v1/audio/voices?model=${encodeURIComponent(model)}`, { timeout: 2500 }, (r) => {
+        r.on('data', (d) => (out += d));
+        r.on('end', () => {
+          try {
+            const parsed = JSON.parse(out);
+            resolve(Array.isArray(parsed?.voices) ? parsed.voices : []);
+          } catch { resolve([]); }
+        });
+      });
+      h.on('error', () => resolve([]));
+      h.on('timeout', () => { h.destroy(); resolve([]); });
+    });
+    return json(res, 200, { model, voices }, noStore), true;
+  }
   if (pathname === '/api/apps' && req.method === 'GET') {
     // apps rodando via ScreenCaptureKit (--list) — picker de captura por app (W10)
     const bin = join(ROOT, 'services/capture-sck');

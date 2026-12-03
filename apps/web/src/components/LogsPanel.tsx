@@ -7,6 +7,7 @@ import { ChevronDown, ChevronUp, Close, Launch, TrashCan } from '@carbon/icons-r
 import type { AuditEvent, Thought, Execution, Gate } from '../useRunner';
 import { clearLogs, fetchLogs, fetchServiceStatus, type ServiceStatusMap } from '../api';
 import { accentOf, serviceColor, serviceOfNode, shortNodeName, SHORT_NAMES, runtimePortOfNode } from '../data';
+import { FULL_STAGE_ACCENT, FULL_STAGE_LABEL, FULL_STAGE_ORDER, FULL_TRANSLATE_TYPE } from '../live-utils';
 import { AuditPanel } from '../components/AuditPanel';
 import { TerminalPanel } from './TerminalPanel';
 import type { PopoutPanel } from '../popout';
@@ -48,9 +49,9 @@ const BASE_SERVICES: BaseServiceConfig[] = [
     id: 'asr',
     port: 8090,
     displayName: 'MLX-AUDIO',
-    fallbackLabel: 'Transcription',
+    fallbackLabel: 'STT',
     fallbackColors: [
-      { color: '#14b8a6', label: 'Transcription' },
+      { color: '#14b8a6', label: 'STT' },
     ],
   },
   {
@@ -67,20 +68,22 @@ const BASE_SERVICES: BaseServiceConfig[] = [
     id: 'tts',
     port: 8091,
     displayName: 'MLX-AUDIO',
-    fallbackLabel: 'TTS · Speech Translation',
+    fallbackLabel: 'TTS · STT · Translate',
     fallbackColors: [
-      { color: '#d946ef', label: 'TTS' },
-      { color: '#3b82f6', label: 'Speech Translation' },
+      { color: '#ec4899', label: 'TTS' },
+      { color: '#14b8a6', label: 'STT' },
+      { color: '#8b5cf6', label: 'Translate' },
     ],
   },
   {
     id: 'omni',
     port: 8092,
     displayName: 'MLX-VLM',
-    fallbackLabel: 'Speech Translation · TTS',
+    fallbackLabel: 'TTS · STT · Translate',
     fallbackColors: [
-      { color: '#3b82f6', label: 'Speech Translation' },
-      { color: '#d946ef', label: 'TTS' },
+      { color: '#ec4899', label: 'TTS' },
+      { color: '#14b8a6', label: 'STT' },
+      { color: '#8b5cf6', label: 'Translate' },
     ],
   },
   {
@@ -237,6 +240,17 @@ export function LogsPanel({
         if (matched.length === 0) return base.fallbackColors;
         const byColor = new Map<string, string[]>();
         for (const n of matched) {
+          // O nó unificado full.translate.omlx escreve STT, Translate e TTS:
+          // mostra as três cores/nomes, iguais aos nós separados dos outros pipelines.
+          if (n.type === FULL_TRANSLATE_TYPE) {
+            for (const st of FULL_STAGE_ORDER) {
+              const list = byColor.get(FULL_STAGE_ACCENT[st]) ?? [];
+              const name = FULL_STAGE_LABEL[st];
+              if (!list.includes(name)) list.push(name);
+              byColor.set(FULL_STAGE_ACCENT[st], list);
+            }
+            continue;
+          }
           const name = shortNodeName(n.type, n.id, n.params);
           const accent = accentOf(n.type);
           const list = byColor.get(accent) ?? [];

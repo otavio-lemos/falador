@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { ControlMsg, NodeCtx, NodeRuntime, NodeTypeDef } from '../../falador-graph/src/index.ts';
 import { payloadText } from './sse.ts';
-import { detectSourceLanguage } from './translate-llm.ts';
 import { ttsSts as _ttsSts } from './tts-sts.ts';
 import type { AudioChunkPayload } from './tts-sts.ts';
 
@@ -77,8 +76,12 @@ export const outSpeech: NodeTypeDef = {
     const maxTextChars = (ctx.params.maxTextChars as number | undefined) ?? 1400;
     const defaultPlayer = fileURLToPath(new URL('../../../services/play-pcm', import.meta.url));
     const player = (ctx.params.player as string | undefined) ?? defaultPlayer;
-    const ttsSpeed = (ctx.params.ttsSpeed as number | undefined) ?? (isKokoro ? 1.25 : 1.0);
-    const playbackRate = (ctx.params.playbackRate as number | undefined) ?? (isKokoro ? 1.0 : 1.25);
+    const rawTtsSpeed = ctx.params.ttsSpeed as number | undefined;
+    const rawPlaybackRate = ctx.params.playbackRate as number | undefined;
+    const ttsSpeed = isKokoro
+      ? (rawTtsSpeed ?? (rawPlaybackRate !== undefined && rawPlaybackRate !== 1 ? rawPlaybackRate : 1.25))
+      : (rawTtsSpeed ?? 1.0);
+    const playbackRate = isKokoro ? 1.0 : (rawPlaybackRate ?? 1.25);
     const maxQueue = (ctx.params.maxQueue as number | undefined) ?? 4;
     const onCaption = ctx.bindings.__onCaption as
       | ((c: { text: string; final: boolean; trace?: unknown }) => void)
@@ -313,11 +316,13 @@ export const outSpeech: NodeTypeDef = {
         try { onCaption?.({ text: clean, final: true, trace }); } catch { /* noop */ }
         return;
       }
-      const language = explicitLang || defaultLang || detectSourceLanguage(clean);
+      const language = defaultLang || explicitLang || 'Portuguese';
+      let droppedNow = 0;
       while (pending >= maxQueue && speakQueue.length > 0) {
         speakQueue.shift();
         pending -= 1;
         dropped += 1;
+        droppedNow += 1;
         ctx.metrics.counter('out.speech.dropped', 1);
       }
       if (pending >= maxQueue) {
@@ -328,7 +333,7 @@ export const outSpeech: NodeTypeDef = {
       }
       speakQueue.push({ text: clean, language, gen: generation, trace });
       pending += 1;
-      if (dropped > 0) ctx.log('warn', `out.speech: backlog antigo descartado para manter ao vivo (${dropped} total)`);
+      if (droppedNow > 0) ctx.log('warn', `out.speech: backlog antigo descartado para manter ao vivo (${dropped} total)`);
       pumpSpeak();
     }
 

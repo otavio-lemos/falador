@@ -609,6 +609,7 @@ export const translateLlm: NodeTypeDef = {
               ...meta,
               ...inheritTrace({ meta }, { tLlmTtftMs }),
               ttftMs: t0,
+              targetLanguage: rawTargetLang,
             };
             void ctx.emit(
               'out_stream',
@@ -640,6 +641,7 @@ export const translateLlm: NodeTypeDef = {
           ...meta,
           ...inheritTrace({ meta }, { tLlmTtftMs: res.tLlmTtftMs }),
           ttftMs: res.t0,
+          targetLanguage: rawTargetLang,
         };
         await ctx.emit(
           'out_stream',

@@ -39,7 +39,7 @@
       "params": {
         "model": "mlx-community/Kokoro-82M-bf16",
         "voice": "male",
-        "targetLanguage": "",
+        "targetLanguage": "English",
         "ttsSpeed": 1.25,
         "playbackRate": 1.0,
         "ttsUrl": "http://127.0.0.1:8091",

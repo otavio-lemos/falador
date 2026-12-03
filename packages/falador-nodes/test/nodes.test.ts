@@ -20,7 +20,7 @@ import {
   outSpeech,
   sinkPlayback,
   asrTranscript,
-  asrLfm3,
+  fullTranslateOmlx,
   captureInput,
   registerFaladorNodes,
   VOXTRAL_SNAPSHOT,
@@ -316,9 +316,10 @@ describe('falador-nodes — integração ao vivo (gate por porta)', () => {
 
 test('N5: catálogo de nós reais registrado', () => {
   const r = reg();
-  for (const t of ['llm.omlx', 'tts.sts', 'asr.transcript', 'asr.realtime.translate', 'capture', 'out.speech', 'sink.playback']) {
+  for (const t of ['llm.omlx', 'tts.sts', 'asr.transcript', 'full.translate.omlx', 'capture', 'out.speech', 'sink.playback']) {
     assert.ok(r.has(t), `tipo ${t} registrado`);
   }
+  void fullTranslateOmlx;
 });
 
 // N7 — capture com MIC REAL (gate: FALADOR_MIC_TEST=1 — grava 2 s do mic default).
@@ -409,83 +410,6 @@ test('N9: decision.llm roteia o payload para a porta da opção escolhida', asyn
   assert.equal(auto.length, 1, `1ª sugestão (tone-1) deve ir por auto; auto=${auto.length} hum=${hum.length}`);
   assert.equal(hum.length, 1, '2ª sugestão (tone-2) deve ir por humano');
   srv.close();
-});
-
-// N10 — asr.realtime.translate ao vivo: fala EN real (sidecar /tts) → tradução NATIVA PT (sidecar
-// /asr-translate, LFM3-Audio task='chat') DENTRO do engine. Falando em prova:
-// 4,64 s de áudio EN → 'Olá, posso te ouvir?...' PT em 0,31 s (~15× realtime, 2026-11-19).
-test('N10: asr.realtime.translate tradução nativa EN→PT ao vivo dentro do engine', async () => {
-  const sidecarUp = await probeTcp(8091);
-  if (!sidecarUp) return; // sidecar fora do ar: nada a provar aqui (live test)
-  // O :8091 pode estar servindo outro backend (ex.: Kokoro para out.speech). Este teste
-  // é do LFM3-Audio; sem ele no ar, /asr-translate não existe e não há o que provar.
-  const health = await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(1500) })
-    .then((r) => r.json() as Promise<{ backend?: string }>)
-    .catch(() => ({ backend: undefined }));
-  if (health.backend !== 'lfm3') return;
-  const fraseEn = 'This is a live test. The quick brown fox jumps over the lazy dog.';
-  const sampleRate = 24000;
-  const frameMs = 100;
-  const frameBytes = Math.round((sampleRate * frameMs) / 1000) * 2;
-  const collected = { received: [] as Array<{ payload: unknown }> };
-  // produtor: pega 1 WAV EN real do sidecar e emite frames s16le de 100 ms (como capture)
-  const produtor: NodeTypeDef = {
-    type: 'produtor.en',
-    paramNames: [],
-    inputs: [],
-    outputs: [{ name: 'out', type: 'pcm16k' }],
-    sourceOnly: true,
-    create: (ctx) => ({
-      async start() {
-        const bytes = await postJsonBytes(
-          'http://127.0.0.1:8091/tts',
-          { text: fraseEn, language: 'English', voice: 'female', sample_rate: sampleRate },
-          120_000,
-          ctx.signal,
-        );
-        for (let off = 44; off < bytes.byteLength; off += frameBytes) {
-          await ctx.emit('out', bytes.subarray(off, Math.min(off + frameBytes, bytes.byteLength)));
-        }
-      },
-      async onInput() {},
-      async stop() {},
-    }),
-  };
-  const flow: FlowSpec = {
-    version: 1,
-    stopWhenSourcesDone: true,
-    nodes: [
-      { id: 'voz', type: 'produtor.en', params: {} },
-      // flushSec 10: a janela precisa caber a utterance INTEIRA — corte no meio da frase
-      // faz o LFM3-Audio transcrever o fragmento em vez de traduzir (medido 2026-11-19:
-      // áudio 4,64 s, janela 3 s → "O Quick Brown Fox" sem traduzir; inteiro → PT completo).
-      { id: 'asr3', type: 'asr.realtime.translate', params: { url: 'http://127.0.0.1:8091', flushSec: 10, sampleRateHz: sampleRate, targetLanguage: 'Portuguese' } },
-      { id: 'snk', type: 'sink.collect' },
-    ],
-    edges: [
-      { from: 'voz.out', to: 'asr3.in_wav', capacity: 128, overflow: 'block' },
-      { from: 'asr3.out', to: 'snk.parcs', capacity: 8, overflow: 'drop_oldest' },
-    ],
-    bindings: { snk: { __collect: collected } },
-  };
-  const rg = await runGraph(flow, registerFaladorNodes(createRegistry()).register(sinkCollect).register(produtor));
-  await rg.done;
-  const finals = collected.received
-    .map((r) => (r as { payload: unknown }).payload)
-    .filter((p) => p && typeof p === 'object' && 'text' in (p as object)) as Array<{ text: string; final: boolean }>;
-  const texto = finals.map((p) => p.text).join(' ').toLowerCase();
-  assert.ok(finals.length >= 1, `espera ≥1 tradução final; veio ${finals.length}`);
-  assert.ok(finals.every((p) => p.final), 'tradução sai sempre final (não é streaming)');
-  // PT: NÃO pode conter a frase EN literal (o pedido foi traduzir, não transcrever).
-  const enLiteral = texto.includes('quick brown fox');
-  assert.ok(!enLiteral, `saída deve ser PT, veio EN: "${texto}"`);
-  // aceita palavras-chave probabilísticas (tradução não é determinística);
-  // se nenhuma casar, falha com o texto para auditoria (honesto).
-  assert.match(
-    texto,
-    /(raposa|marron|marrom|preguiçoso|pula|salta|café|teste|rápido)/,
-    `texto PT reconhecido: "${texto}"`,
-  );
 });
 
 test('N7: capture backend sounddevice — mic real produz frames pcm16k contínuos', { skip: !N7_UP }, async () => {

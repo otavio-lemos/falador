@@ -49,8 +49,8 @@ import {
   ChevronUp,
 } from '@carbon/icons-react';
 import type { Runner, Gate, AgentStep, Caption, AuditEvent } from '../useRunner';
-import { exportSession, gateAction, setAudioMute, type Flow, type ContextDoc, type ServiceStatusMap } from '../api';
-import { CATEGORIES, accentOf, isAsrLfm3Model, runtimePortOfNode, serviceColor, serviceOfNode, SHORT_NAMES } from '../data';
+import { exportSession, gateAction, setAudioMute, type Flow, type ContextDoc, type ModelsResponse, type ServiceStatusMap } from '../api';
+import { CATEGORIES, accentOf, runtimePortOfNode, serviceColor, serviceOfNode, SHORT_NAMES } from '../data';
 import { openPopout, type PopoutPanel } from '../popout';
 import {
   deriveStages,
@@ -67,6 +67,10 @@ import {
   voiceOptionsForModel,
   DEFAULT_LLM_MODEL,
   DEFAULT_DECISION_MODEL,
+  FULL_STAGE_ACCENT,
+  FULL_STAGE_LABEL,
+  fullStageLabel,
+  type FullStage,
   type Stage,
 } from '../live-utils';
 import { WorkflowMiniMap } from '../components/WorkflowMiniMap';
@@ -144,7 +148,7 @@ interface Props {
   outputMode: 'write' | 'speak';
   inputResetTick?: number;
   onToggleMicMute: () => void;
-  models: { omlx: string[]; cache: string[]; details?: { id: string; model_type: string }[] };
+  models: ModelsResponse;
   apps: string[];
   mics: { id: number; name: string; sampleRate: number }[];
   contextDocs: ContextDoc[];
@@ -202,6 +206,8 @@ interface ConversationEntry {
   live?: boolean;
   tag?: string;
   nodeType?: string;
+  /** Estágio visível do nó unificado (STT / Translate / TTS) — define nome e cor do card. */
+  fullStage?: FullStage;
   tool?: string;
   step?: number;
   agentStep?: AgentStep;
@@ -269,24 +275,32 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
   }
   let vals: string[] = [];
   if (stage.kind === 'model-asr') {
-    const all = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
-    const asr = all.filter((m) => isAsrModel(m, mType(m)));
-    // Capacidade vem do server (create_streaming_session), não do nome do modelo.
-    const streamers = models.streaming ?? [];
-    const mode = String((stage as Stage & { mode?: string }).mode ?? 'stream');
-    vals = mode === 'full' ? asr : asr.filter((m) => streamers.includes(m));
-    if (vals.length === 0) vals = asr;
-  } else if (stage.kind === 'model-asr-lfm3') {
-    const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
-    vals = combined.filter((m) => isAsrLfm3Model(m));
-
+    if (stage.nodeType === 'full.translate.omlx') {
+      vals = models.omlx.filter((m) => mType(m) === 'audio_stt' || isAsrModel(m, mType(m)));
+    } else {
+      const all = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
+      const asr = all.filter((m) => isAsrModel(m, mType(m)));
+      // Capacidade vem do server (create_streaming_session), não do nome do modelo.
+      const streamers = models.streaming ?? [];
+      const mode = String((stage as Stage & { mode?: string }).mode ?? 'stream');
+      vals = mode === 'full' ? asr : asr.filter((m) => streamers.includes(m));
+      if (vals.length === 0) vals = asr;
+    }
   } else if (stage.kind === 'model-tts') {
-    const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
-    vals = combined.filter((m) => isVoiceOutputModel(m, mType(m)));
-    if (vals.length === 0) vals = ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit', 'mlx-community/Kokoro-82M-bf16'];
+    if (stage.nodeType === 'full.translate.omlx') {
+      vals = models.omlx.filter((m) => mType(m) === 'audio_tts' || isVoiceOutputModel(m, mType(m)));
+    } else {
+      const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
+      vals = combined.filter((m) => isVoiceOutputModel(m, mType(m)));
+      if (vals.length === 0) vals = ['LiquidAI--LFM3-Audio-2B-MLX-8bit', 'LFM3-Omni-2B-MLX-8bit', 'mlx-community/Kokoro-82M-bf16'];
+    }
   } else if (stage.kind === 'model-translate') {
-    const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
-    vals = combined.filter((m) => isTranslationModel(m, models.translation));
+    if (stage.nodeType === 'full.translate.omlx') {
+      vals = models.omlx.filter((m) => isTextModel(m, mType(m)) || isTranslationModel(m, models.translation));
+    } else {
+      const combined = [...models.omlx, ...models.cache.filter((m) => !models.omlx.includes(m))];
+      vals = combined.filter((m) => isTranslationModel(m, models.translation));
+    }
   } else if (stage.kind === 'model-llm') {
     vals = models.omlx.filter((m) => isTextModel(m, mType(m)));
     if (vals.length === 0) vals = [DEFAULT_LLM_MODEL];
@@ -306,10 +320,10 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
     }
   }
 
+  const disabledTtsId = stage.nodeType === 'full.translate.omlx' ? '—' : '-';
   const isDisabledVal = !stage.value || stage.value === '-' || stage.value === '—';
   const isModelStage =
     stage.kind === 'model-asr' ||
-    stage.kind === 'model-asr-lfm3' ||
     stage.kind === 'model-tts' ||
     stage.kind === 'model-llm' ||
     stage.kind === 'model-translate' ||
@@ -319,7 +333,7 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
     const filtered = items.filter((i) => i.label !== label);
     filtered.unshift({ id: stage.value, label });
     if (stage.kind === 'model-tts') {
-      return [{ id: '-', label: '— (só escrever)' }, ...filtered];
+      return [{ id: disabledTtsId, label: '— (só escrever)' }, ...filtered];
     }
     return filtered;
   }
@@ -333,17 +347,17 @@ function stageItems(stage: Stage, models: { omlx: string[]; cache: string[]; det
     return items;
   }
   if (stage.kind === 'model-tts') {
-    if (items.length === 0) {
+    if (items.length === 0 && stage.nodeType !== 'full.translate.omlx') {
       items.push(
         { id: 'LiquidAI--LFM3-Audio-2B-MLX-8bit', label: shortModel('LiquidAI--LFM3-Audio-2B-MLX-8bit') },
         { id: 'LFM3-Omni-2B-MLX-8bit', label: shortModel('LFM3-Omni-2B-MLX-8bit') },
         { id: 'mlx-community/Kokoro-82M-bf16', label: shortModel('mlx-community/Kokoro-82M-bf16') },
       );
     }
-    return [{ id: '-', label: '— (só escrever)' }, ...items];
+    return [{ id: disabledTtsId, label: '— (só escrever)' }, ...items];
   }
   // Fallback não vaza o valor do modo ('stream'/'full') como se fosse um modelo.
-  if ((stage.kind as any) === 'model-asr' || (stage.kind as any) === 'model-asr-lfm3') {
+  if ((stage.kind as any) === 'model-asr') {
     return items;
   }
   return items.length ? items : [{ id: stage.value || '—', label: stage.value || '—' }];
@@ -520,7 +534,39 @@ export function LiveView({
   const stageGroups = useMemo(() => deriveStageGroups(flow), [flow]);
   const names = useMemo(() => nodeDisplayNames(flow.nodes, flow.edges), [flow]);
   const [selectedByGroup, setSelectedByGroup] = useState<Record<string, string>>({});
+  const [omlxVoicesByModel, setOmlxVoicesByModel] = useState<Record<string, Item[]>>({});
+  const fetchedVoicesRef = useRef<Set<string>>(new Set());
   const sinks = useMemo(() => classifySinks(flow), [flow]);
+
+  useEffect(() => {
+    for (const s of stages) {
+      if (s.nodeType !== 'full.translate.omlx' || (s.secondaryKind !== 'voice' && s.tertiaryKind !== 'voice')) continue;
+      const m = s.value.trim();
+      if (!m || m === '-' || m === '—' || fetchedVoicesRef.current.has(m)) continue;
+      fetchedVoicesRef.current.add(m);
+      fetch(`/api/omlx/voices?model=${encodeURIComponent(m)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { voices?: unknown[] } | null) => {
+          if (!j || !Array.isArray(j.voices)) return;
+          const opts = j.voices
+            .map((v) => {
+              if (typeof v === 'string') return { id: v, label: v };
+              if (v && typeof v === 'object') {
+                const obj = v as { id?: string; name?: string; label?: string };
+                const id = String(obj.id ?? obj.name ?? '');
+                const label = String(obj.label ?? obj.name ?? obj.id ?? id);
+                return id ? { id, label } : null;
+              }
+              return null;
+            })
+            .filter((x): x is Item => Boolean(x && x.id));
+          if (opts.length > 0) {
+            setOmlxVoicesByModel((prev) => ({ ...prev, [m]: opts }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [stages]);
 
   useEffect(() => {
     setSelectedByGroup({});
@@ -562,20 +608,26 @@ export function LiveView({
     } catch { /* ignore */ }
     return new Set<string>();  // vazio = todos habilitados
   });
+  const hasMatchingEnabledNode = enabledNodes.size > 0 && flow.nodes.some((n) => enabledNodes.has(n.id));
+  const effectiveEnabledNodes = useMemo(
+    () => (hasMatchingEnabledNode ? enabledNodes : new Set<string>()),
+    [hasMatchingEnabledNode, enabledNodes],
+  );
   const toggleNode = (nodeId: string) => {
     setEnabledNodes((prev) => {
       const allIds = flow.nodes.filter(n => n.enabled !== false).map(n => n.id);
+      const hasMatch = prev.size > 0 && allIds.some((id) => prev.has(id));
       // vazio = todos habilitados; ao desabilitar um, expande para todos exceto esse
-      const current = prev.size === 0 ? new Set(allIds) : new Set(prev);
+      const current = !hasMatch ? new Set(allIds) : new Set(prev);
       if (current.has(nodeId)) current.delete(nodeId);
       else current.add(nodeId);
       // se todos habilitados, volta ao Set vazio (= todos)
-      const next = current.size === allIds.length ? new Set<string>() : current;
+      const next = allIds.every((id) => current.has(id)) ? new Set<string>() : current;
       try { localStorage.setItem(ENABLED_NODES_STORAGE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
       return next;
     });
   };
-  const isNodeEnabled = (nodeId: string) => enabledNodes.size === 0 || enabledNodes.has(nodeId);
+  const isNodeEnabled = (nodeId: string) => !hasMatchingEnabledNode || enabledNodes.has(nodeId);
   const [docsOpen, setDocsOpen] = useState(false);
   const [uploadTags, setUploadTags] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
@@ -671,7 +723,12 @@ export function LiveView({
     (n) => n.type === 'human.approve' || (n.type === 'agent.tools' && n.params.approvalPolicy !== 'never'),
   );
   const hasInput = flow.nodes.some((n) => n.type === 'capture' || n.type === 'input.chat');
-  const hasTTS = flow.nodes.some((n) => n.type === 'tts.sts' || n.type === 'out.speech');
+  const hasTTS = flow.nodes.some(
+    (n) =>
+      n.type === 'tts.sts' ||
+      n.type === 'out.speech' ||
+      (n.type === 'full.translate.omlx' && typeof n.params.ttsModel === 'string' && n.params.ttsModel.trim() !== '' && n.params.ttsModel !== '-' && n.params.ttsModel !== '—'),
+  );
   const hasLLM = flow.nodes.some((n) => n.type === 'llm.omlx' || n.type === 'agent.tools');
   const execNodes = flow.nodes.filter((n) => n.type === 'exec.command' || n.type === 'tool.mcp');
   const hasExec = execNodes.length > 0;
@@ -822,10 +879,10 @@ export function LiveView({
   // Conversa única: texto, STT, respostas, áudio e pensamento derivados dos eventos
   // e dos nós realmente presentes no workflow — sem papéis ou mensagens fixas.
   const suggestionCaption = [...runner.captions].reverse().find(
-    (c) => c.kind !== 'stt' && !sinks.transcription.has(c.nodeId),
+    (c) => c.kind !== 'stt' && c.stage !== 'stt' && !sinks.transcription.has(c.nodeId),
   );
   const transcriptionCaption = [...runner.captions].reverse().find(
-    (c) => c.kind === 'stt' || sinks.transcription.has(c.nodeId),
+    (c) => c.kind === 'stt' || c.stage === 'stt' || sinks.transcription.has(c.nodeId),
   );
   const liveAgent = suggestionCaption && !suggestionCaption.final && runner.running ? suggestionCaption : null;
   const liveStt = transcriptionCaption && !transcriptionCaption.final && runner.running ? transcriptionCaption : null;
@@ -839,23 +896,40 @@ export function LiveView({
     }
     const label = (nodeId: string) => names.get(nodeId)?.label ?? nodeId;
     const sourceLabel = (sinkId: string) => label(directParent.get(sinkId) ?? sinkId);
+    // Nó unificado full.translate.omlx: o card pertence ao ESTÁGIO que o emitiu —
+    // STT (texto de origem), Translate (texto traduzido) ou TTS (fala).
+    const fullStageName = (nodeId: string, stage: FullStage) =>
+      fullStageLabel(stage, names.get(nodeId)?.number ?? 1);
+    const fullStageText = (nodeId: string, kind: 'stt' | 'agent', caption: { stage?: FullStage }) => {
+      const stage: FullStage = caption.stage === 'stt' ? 'stt' : (kind === 'stt' ? 'stt' : 'translate');
+      return { stage, title: fullStageName(nodeId, stage) };
+    };
     const pushLive = (caption: Caption, kind: 'stt' | 'agent') => {
       const isSink = nodes.get(caption.nodeId)?.type === 'out.speech';
       const sourceId = isSink ? (directParent.get(caption.nodeId) ?? caption.nodeId) : caption.nodeId;
       const source = nodes.get(sourceId);
-      const isTranslate = source?.type === 'translate.llm' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined);
+      const isTranslate =
+        source?.type === 'translate.llm' ||
+        source?.type === 'full.translate.omlx' ||
+        (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined);
+      const fto = source?.type === 'full.translate.omlx' ? fullStageText(sourceId, kind, caption) : null;
       items.push({
         id: `${kind}-live-${caption.nodeId}`,
-        kind,
+        kind: fto && fto.stage === 'stt' ? 'stt' : kind,
         nodeId: sourceId,
-        title: label(sourceId),
-        subtitle: kind === 'stt'
-          ? (source?.type === 'asr.realtime.translate' ? 'STT + tradução · ao vivo' : 'STT · ao vivo')
-          : (isTranslate ? 'Tradução · ao vivo' : 'Resposta · ao vivo'),
+        title: fto ? fto.title : label(sourceId),
+        fullStage: fto?.stage,
+        subtitle: fto
+          ? (fto.stage === 'stt' ? 'STT · ao vivo' : 'Tradução · ao vivo')
+          : kind === 'stt'
+            ? 'STT · ao vivo'
+            : (isTranslate ? 'Tradução · ao vivo' : 'Resposta · ao vivo'),
         text: caption.text,
         ts: caption.ts,
         live: true,
-        tag: kind === 'stt' ? (captureApp || 'ASR') : (isTranslate ? 'Tradução' : 'Resposta'),
+        tag: fto
+          ? (fto.stage === 'stt' ? FULL_STAGE_LABEL.stt : 'Tradução')
+          : kind === 'stt' ? (captureApp || 'ASR') : (isTranslate ? 'Tradução' : 'Resposta'),
         nodeType: source?.type,
       });
     };
@@ -875,21 +949,27 @@ export function LiveView({
       const sourceId = isSink ? (directParent.get(c.nodeId) ?? c.nodeId) : c.nodeId;
       const source = nodes.get(sourceId);
       if (isSink && source?.type === 'input.chat') continue;
+      const fto = source?.type === 'full.translate.omlx' ? fullStageText(sourceId, isStt ? 'stt' : 'agent', c) : null;
       items.push({
         id: `caption-${c.ts}-${i}`,
-        kind: isStt ? 'stt' : 'agent',
+        kind: fto && fto.stage === 'stt' ? 'stt' : (isStt ? 'stt' : 'agent'),
         nodeId: sourceId,
-        title: isSink ? sourceLabel(c.nodeId) : label(c.nodeId),
-        subtitle: isStt
-          ? (source?.type === 'asr.realtime.translate' ? 'STT + tradução' : 'STT')
-          : source?.type === 'translate.llm' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
-            ? 'Tradução'
-            : 'Resposta',
+        title: fto ? fto.title : (isSink ? sourceLabel(c.nodeId) : label(c.nodeId)),
+        fullStage: fto?.stage,
+        subtitle: fto
+          ? (fto.stage === 'stt' ? 'STT' : 'Tradução')
+          : isStt
+            ? 'STT'
+            : source?.type === 'translate.llm' || source?.type === 'full.translate.omlx' || (source?.type === 'llm.omlx' && source.params.targetLanguage !== undefined)
+              ? 'Tradução'
+              : 'Resposta',
         text: c.text,
         ts: c.ts,
-        tag: isStt
-          ? (captureApp || (source?.type === 'asr.realtime.translate' ? 'Tradução' : 'ASR'))
-          : (source?.type === 'agent.tools' ? 'Especialista' : source?.type === 'translate.llm' ? 'Tradução' : 'Resposta'),
+        tag: fto
+          ? (fto.stage === 'stt' ? FULL_STAGE_LABEL.stt : 'Tradução')
+          : isStt
+            ? (captureApp || 'ASR')
+            : (source?.type === 'agent.tools' ? 'Especialista' : (source?.type === 'translate.llm' || source?.type === 'full.translate.omlx') ? 'Tradução' : 'Resposta'),
         nodeType: source?.type,
       });
     }
@@ -915,12 +995,14 @@ export function LiveView({
       if (ev.type !== 'node_error' || ev.code !== 'log_info') continue;
       const text = String(ev.message ?? '').trim();
       if (!text) continue;
-      const isCaptionSpeak = type === 'out.speech' && text.startsWith('fala:');
+      const isCaptionSpeak = (type === 'out.speech' || type === 'full.translate.omlx') && text.startsWith('fala:');
       if (type !== 'tts.sts' && type !== 'sink.playback' && !isCaptionSpeak) continue;
       const isTts = type === 'tts.sts' || text.startsWith('fala:');
+      const ftoNode = type === 'full.translate.omlx' ? nodeId : null;
       items.push({
         id: `audio-${i}`, kind: 'audio', nodeId,
-        title: label(nodeId),
+        title: ftoNode ? fullStageName(ftoNode, 'tts') : label(nodeId),
+        fullStage: ftoNode ? 'tts' : undefined,
         subtitle: isTts ? 'Síntese de voz' : 'Reprodução de áudio',
         text, ts: Number(ev._uiTs ?? 0),
         tag: isTts ? 'TTS' : 'Playback', nodeType: type,
@@ -1002,7 +1084,7 @@ export function LiveView({
     if (liveStt) pushLive(liveStt, 'stt');
     if (liveAgent) pushLive(liveAgent, 'agent');
     return items.filter((it) => isNodeEnabled(it.nodeId)).sort((a, b) => a.ts - b.ts);
-  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode, enabledNodes]);
+  }, [flow.nodes, flow.edges, runner.chatMessages, runner.captions, runner.events, runner.thoughts, runner.agentSteps, runner.audit, gateHistory, sinks, showThoughts, liveAgent, liveStt, captureApp, chatNode, enabledNodes, hasMatchingEnabledNode]);
 
   const latestPlan = useMemo(() => {
     for (let i = runner.audit.length - 1; i >= 0; i--) {
@@ -1148,7 +1230,7 @@ export function LiveView({
         await new Promise<void>((resolve) => {
           const checkResponse = setInterval(() => {
             const lastAgentCaption = [...runner.captions].reverse().find(
-              (c) => c.final && c.kind !== 'stt' && !sinks.transcription.has(c.nodeId)
+              (c) => c.final && c.kind !== 'stt' && c.stage !== 'stt' && !sinks.transcription.has(c.nodeId)
             );
             if (lastAgentCaption && lastAgentCaption.ts > Date.now() - 5000) {
               clearInterval(checkResponse);
@@ -1174,7 +1256,7 @@ export function LiveView({
     : 0;
   const lastPendingInputTs = Math.max(lastChatTs, lastGateResumeTs);
   const lastResponseTs = Math.max(
-    ...runner.captions.filter((c) => c.final && c.kind !== 'stt' && !sinks.transcription.has(c.nodeId)).map((c) => c.ts),
+    ...runner.captions.filter((c) => c.final && c.kind !== 'stt' && c.stage !== 'stt' && !sinks.transcription.has(c.nodeId)).map((c) => c.ts),
     ...runner.audit.filter((a) => a.op === 'agent_final').map((a) => a.ts),
     0,
   );
@@ -1518,7 +1600,7 @@ export function LiveView({
         time: sessionStats.responseLabel,
       };
     }
-    if (s.kind === 'model-asr' || s.kind === 'model-asr-lfm3') {
+    if (s.kind === 'model-asr') {
       const ms = bd?.asrMs ?? firstTimer?.lastMs;
       return {
         ctx: '—',
@@ -1544,7 +1626,8 @@ export function LiveView({
   const metricsByNode: Record<string, string> = {};
   for (const s of stages) {
     const mm = stageMetrics(s);
-    const parts = [mm.ctx, mm.tps, mm.time].filter((v) => v && v !== '—');
+    // Na conversa, só contexto e tok/s: o tempo em segundos ("0.04s") foi removido do card.
+    const parts = [mm.ctx, mm.tps].filter((v) => v && v !== '—');
     if (parts.length > 0) metricsByNode[s.nodeId] = parts.join(' · ');
   }
 
@@ -1568,7 +1651,10 @@ export function LiveView({
     } else if (m.kind === 'agent-step') {
       tagType = 'warm-gray'; accent = 'var(--cds-support-info)'; icon = <Terminal size={18} />;
     }
-    if (m.nodeType) accent = accentOf(m.nodeType);
+    // Cada componente visível do nó unificado mantém a cor do nó equivalente
+    // (STT = teal, Translate = roxo, TTS = rosa) — igual em qualquer pipeline.
+    if (m.fullStage) accent = FULL_STAGE_ACCENT[m.fullStage];
+    else if (m.nodeType) accent = accentOf(m.nodeType);
     const meta = m.kind !== 'audio' && metricsByNode[m.nodeId] ? (
       <span className="live-chat-metrics" title="Contexto / Tokens por segundo / Tempo">
         {metricsByNode[m.nodeId]}
@@ -1869,7 +1955,7 @@ export function LiveView({
         resetSignal={resetSignal}
         thoughtsOn={showThoughts}
         thoughts={runner.thoughts}
-        enabledNodes={enabledNodes}
+        enabledNodes={effectiveEnabledNodes}
         onToggleNode={toggleNode}
         onToggleThoughts={(next) => {
           setShowThoughts(next);
@@ -2063,9 +2149,11 @@ export function LiveView({
               }));
               const items = stageItems(s, models, apps);
               const primaryValue =
-                (s.kind === 'model-translate' || s.kind === 'model-tts') && (!s.value || s.value === '—' || s.value === '-')
+                s.kind === 'model-translate' && (!s.value || s.value === '—' || s.value === '-')
                   ? '-'
-                  : s.value;
+                  : s.kind === 'model-tts' && (!s.value || s.value === '—' || s.value === '-')
+                    ? (s.nodeType === 'full.translate.omlx' ? '—' : '-')
+                    : s.value;
               const selectedId = s.kind === 'app' && s.param === 'backend'
                 ? (s.isDefault ? inputMode : s.value)
                 : s.kind === 'output-mode'
@@ -2086,13 +2174,15 @@ export function LiveView({
                     : s.secondaryKind === 'transport'
                     ? [{ id: 'local', label: 'Local' }, { id: 'ssh', label: 'SSH' }]
                     : s.secondaryKind === 'voice'
-                      ? voiceOptionsForModel(s.value)
+                      ? (s.nodeType === 'full.translate.omlx' && omlxVoicesByModel[s.value]?.length
+                          ? omlxVoicesByModel[s.value]
+                          : voiceOptionsForModel(s.value))
                       : supportedLanguagesForModel(
                           s.kind === 'voice' ? 'LFM3-Audio' : s.value,
                           s.secondaryKind === 'language-optional',
                         )
                 : [];
-              const langItems = s.nodeType === 'translate.llm' && s.secondaryParam === 'sourceLanguage'
+              const langItems = (s.nodeType === 'translate.llm' || s.nodeType === 'full.translate.omlx') && s.secondaryParam === 'sourceLanguage'
                 ? rawLangItems.map((it) => (it.id === '' ? { id: '', label: '— (auto-detect)' } : it))
                 : rawLangItems;
               const curLang = s.secondaryValue === '-' || s.secondaryValue === '—' ? '' : (s.secondaryValue ?? '');
@@ -2147,7 +2237,11 @@ export function LiveView({
                       size="sm" titleText={grp.label} hideLabel label={grp.label}
                       items={items} itemToString={(it) => (it ? it.label : '')}
                       selectedItem={selectedPrimaryItem}
-                      onChange={({ selectedItem }) => selectedItem && selectedItem.id !== '—' && onUpdateStage(s.nodeId, s.param, selectedItem.id)}
+                      onChange={({ selectedItem }) => {
+                        if (!selectedItem) return;
+                        if (selectedItem.id === '—' && !(s.nodeType === 'full.translate.omlx' && s.kind === 'model-tts')) return;
+                        onUpdateStage(s.nodeId, s.param, selectedItem.id);
+                      }}
                     />
                     {s.secondaryParam && (
                       <Dropdown
@@ -2196,11 +2290,36 @@ export function LiveView({
                         />
                       );
                     })()}
+                    {s.tertiaryParam && s.tertiaryKind === 'voice' && (() => {
+                      const vItems = s.nodeType === 'full.translate.omlx' && omlxVoicesByModel[s.value]?.length
+                        ? omlxVoicesByModel[s.value]
+                        : voiceOptionsForModel(s.value);
+                      const curVoice = String(s.tertiaryValue ?? 'female');
+                      const finalVoiceItems = curVoice && !vItems.some((v) => v.id === curVoice)
+                        ? [{ id: curVoice, label: curVoice }, ...vItems]
+                        : vItems;
+                      return (
+                        <Dropdown
+                          id={`stage-${s.key}-ter`}
+                          className="stage-sec-select"
+                          size="sm"
+                          titleText="Voz"
+                          hideLabel
+                          label="Voz"
+                          disabled={langDisabled}
+                          items={finalVoiceItems}
+                          itemToString={(it) => (it ? it.label : '')}
+                          selectedItem={finalVoiceItems.find((i) => i.id === curVoice) ?? finalVoiceItems[0]}
+                          onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.tertiaryParam!, selectedItem.id)}
+                        />
+                      );
+                    })()}
                     {s.tertiaryParam && s.tertiaryKind === 'playback-rate' && (() => {
                       const rateItems = [
                         { id: '0.75', label: '0.75x' },
                         { id: '1', label: '1.0x' },
                         { id: '1.25', label: '1.25x' },
+                        { id: '1.3', label: '1.3x' },
                         { id: '1.5', label: '1.5x' },
                         { id: '1.75', label: '1.75x' },
                         { id: '2', label: '2.0x' },
@@ -2214,6 +2333,7 @@ export function LiveView({
                           titleText="Velocidade"
                           hideLabel
                           label="Velocidade"
+                          disabled={langDisabled}
                           items={rateItems}
                           itemToString={(it) => (it ? it.label : '')}
                           selectedItem={rateItems.find((i) => i.id === curRate) ?? rateItems[2]}
@@ -2221,7 +2341,7 @@ export function LiveView({
                         />
                       );
                     })()}
-                    {s.tertiaryParam && s.tertiaryKind !== 'language-optional' && s.tertiaryKind !== 'language-required' && s.tertiaryKind !== 'playback-rate' && (
+                    {s.tertiaryParam && s.tertiaryKind !== 'language-optional' && s.tertiaryKind !== 'language-required' && s.tertiaryKind !== 'playback-rate' && s.tertiaryKind !== 'voice' && (
                       <Dropdown
                         id={`stage-${s.key}-ter`}
                         className="stage-sec-select"
@@ -2235,6 +2355,35 @@ export function LiveView({
                         onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.tertiaryParam!, selectedItem.id)}
                       />
                     )}
+                    {s.quaternaryParam && s.quaternaryKind === 'playback-rate' && (() => {
+                      const rateItems = [
+                        { id: '0.75', label: '0.75x' },
+                        { id: '1', label: '1.0x' },
+                        { id: '1.25', label: '1.25x' },
+                        { id: '1.3', label: '1.3x' },
+                        { id: '1.5', label: '1.5x' },
+                        { id: '1.75', label: '1.75x' },
+                        { id: '2', label: '2.0x' },
+                      ];
+                      const curRate = String(Number(s.quaternaryValue ?? 1.25));
+                      const finalRateItems = rateItems.some((i) => i.id === curRate)
+                        ? rateItems
+                        : [{ id: curRate, label: `${curRate}x` }, ...rateItems];
+                      return (
+                        <Dropdown
+                          id={`stage-${s.key}-quat`}
+                          className="stage-sec-select"
+                          size="sm"
+                          titleText={s.quaternaryLabel ?? 'Velocidade'}
+                          hideLabel
+                          label={s.quaternaryLabel ?? 'Velocidade'}
+                          items={finalRateItems}
+                          itemToString={(it) => (it ? it.label : '')}
+                          selectedItem={finalRateItems.find((i) => i.id === curRate) ?? finalRateItems[2]}
+                          onChange={({ selectedItem }) => selectedItem && onUpdateStage(s.nodeId, s.quaternaryParam!, Number(selectedItem.id))}
+                        />
+                      );
+                    })()}
                   </div>
                 </div>
               );
