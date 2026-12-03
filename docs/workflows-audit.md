@@ -4,9 +4,9 @@ Data: 2026-11-22. Escopo: `apps/tui/flows/*.json`, motor `falador-graph`, nós `
 
 ## Resumo executivo
 
-- Encontrei **9 workflows ativos** e **1 arquivo temporário** (`.web-run.tmp.json`).
+- Encontrei **9 workflows ativos** (nenhum arquivo temporário: o retrato do run não vive mais em `apps/tui/flows/`).
 - **Todos os 9 validavam** no `validateFlow` com bindings injetados. Ou seja: o problema não era sintaxe de grafo; era **redundância, modelo errado no nó e desenho de fluxo desatualizado**.
-- **Removidos 3 arquivos**: `legendas-traducao-direta.json`, `chat-agente-suporte.json`, `.web-run.tmp.json`.
+- **Removidos 2 arquivos**: `legendas-traducao-direta.json`, `chat-agente-suporte.json`.
 - **Corrigidos 5 fluxos**: `assistente-entrevista.json`, `tradutor-voz-en.json`, `agente-suporte-ops.json`, `revisao-servidor-ops.json`, `agente-workflows.json`.
 - **Catálogo final: 7 workflows**, com papéis ortogonais: transcrição, legendas, interpretação de voz, entrevista, agente de suporte/ops, agente de workflows e revisão de servidor com risco.
 
@@ -30,7 +30,6 @@ Data: 2026-11-22. Escopo: `apps/tui/flows/*.json`, motor `falador-graph`, nós `
 | `revisao-servidor-ops.json` | Voz + SCK + turn detector + classificação de risco + gates | **Corrigir e manter** | Convertido para **chat-only**; preservadas as três rotas de risco (`leitura_segura`, `sensivel`, `bloqueado`), os dois gates humanos e `dryRun: true`. É o fluxo HITL com decisão explícita[4][5]. |
 | `agente-workflows.json` | Chat + SCK/Voxtral alimentando o mesmo agente | **Corrigir e manter** | Removidos `capture.ffmpeg` e `asr.realtime`; o meta-agente agora é chat-only. Mantidos `tool.workflow` e `tool.web_search` com anti-SSRF. |
 | `legendas-traducao-direta.json` | `asr.lfm3` fazendo tradução nativa por janela de áudio | **Apagar** | Não é streaming, sofre com janela cortada no meio da frase e duplica `legendas-traducao-pt.json`. Tradução direta real exige modelo fim-a-fim próprio[2]. |
-| `.web-run.tmp.json` | Resíduo temporário do host | **Apagar** | Não é workflow. |
 
 ## Correções aplicadas em detalhe
 

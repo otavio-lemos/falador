@@ -792,7 +792,9 @@ function writeRunStdin(obj) {
 
 function startRun(flow, runSeconds, flowName, testMode) {
   if (currentRun) return { error: 'run já em andamento (POST /api/stop antes)' };
-  const tmp = join(FLOWS_DIR, '.web-run.tmp.json');
+  // O retrato do run vai para o tmp do SISTEMA (nunca em apps/tui/flows): é lixo de runtime,
+  // não é workflow, e não deve aparecer na lista de flows nem sujar o repositório.
+  const tmp = join(tmpdir(), `falador-run-${process.pid}-${Date.now()}.json`);
   writeFileSync(tmp, JSON.stringify(flow));
   const args = [CLI, tmp];
   if (runSeconds) args.push('--run-seconds', String(runSeconds));
@@ -1033,6 +1035,7 @@ function startRun(flow, runSeconds, flowName, testMode) {
     appendWebLog(`[runner] spawn_error: ${String(err?.message ?? err).slice(0, 500)}`);
   });
   child.on('exit', (code) => {
+    try { unlinkSync(tmp); } catch { /* já removido */ }
     if (code && code !== 0) {
       appendWebLog(`[runner] exit code=${code}`);
     }

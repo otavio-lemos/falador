@@ -173,8 +173,6 @@ EOF
 | host web + UI | **8787** | todos (é a tela e o spawn do runner) |
 
 > `out.speech` **valida** o `model` do nó contra o `GET /health` do sidecar: se o modelo carregado divergir, o nó falha no start (`sidecar está com modelo X em vez de Y`, sem fallback). Para trocar de modelo, troque os dois (nó **e** `FALADOR_TTS_MODEL`).
->
-> `.web-run.tmp.json` **não é pipeline**: é o retrato do último run iniciado na tela (gitignored, sobrescrito a cada "Iniciar").
 
 > Captura nos flows: `backend: 'sck'`, `input: ''` — **escolha o app da call** no Inspector (Teams, zoom.us, Google Chrome…). SCK ouve SÓ esse app; precisa de permissão de Gravação de Tela (Ajustes → Privacidade e Segurança).
 

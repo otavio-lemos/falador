@@ -25,7 +25,7 @@ App 100% on-device (macOS, Apple Silicon M4 Pro 48 GB) para tradução e assist�
 | **Captura & Playback Swift** | `services/capture-sck.swift`, `services/play-pcm.swift` | Captura `16 kHz` via Core Audio Process Tap (`TODOS`) ou SCK por app; playback CoreAudio | `capture-sck` exclui `afplay`, `ffplay` e `play-pcm` no `gateNames`; `play-pcm` roda em `playbackRate=1.0` quando Kokoro usa `speed=1.25` nativo. |
 | **Host Web & Orquestração** | `apps/web-server.mjs` (`:8787`), `packages/falador-cli/run-flow.mjs`, `./faladorctl` | Builder + Runner SSE/NDJSON + API `/api/*` + controle de processos | `faladorctl` gerencia `omlx`, `asr`, `tts`, `omni`, `web`. `GET /api/sidecar/voices?url=` é loopback-only. |
 
-**Pipelines × portas (não confundir):** `full-translate-omlx` usa **só `:8080`** (STT+Trad+TTS no oMLX); `transcript*` usam `:8090` (ASR) + `:8080` (tradução) e, com fala, `:8091` (sidecar); `entrevista`/`especialista-ti`/`agente-workflows` usam `:8090` + `:8080` + `:8091`/`:8092`. Mapa completo em `run.md` §4c. `.web-run.tmp.json` **não é pipeline** — é o retrato do último run da tela (gitignored).
+**Pipelines × portas (não confundir):** `full-translate-omlx` usa **só `:8080`** (STT+Trad+TTS no oMLX); `transcript*` usam `:8090` (ASR) + `:8080` (tradução) e, com fala, `:8091` (sidecar); `entrevista`/`especialista-ti`/`agente-workflows` usam `:8090` + `:8080` + `:8091`/`:8092`. Mapa completo em `run.md` §4c.
 
 ## 3. Índice de Decisões (`docs/adr/`)
 
