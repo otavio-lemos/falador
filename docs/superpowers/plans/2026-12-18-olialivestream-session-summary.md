@@ -74,6 +74,7 @@
 - Create: Files/falador/olialivestream/Sources/Models/SessionModels.swift
 - Modify: Files/falador/olialivestream/Sources/Services/TranscriptionService.swift
 - Modify: Files/falador/olialivestream/Sources/LiveTTViewModel.swift
+- Modify: Files/falador/olialivestream/Sources/ContentView.swift
 - Test: Files/falador/olialivestream/Tests/LiveTranscribeTranslateTests/SessionRecorderTests.swift
 
 **Interfaces:**
