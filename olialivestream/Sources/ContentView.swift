@@ -61,6 +61,13 @@ struct ContentView: View {
 
             languagePickers
             stateMessage
+            // Item 4: record/save toggle. It only configures the next capture
+            // session — it never starts or stops transcription/translation.
+            Toggle("Gravar e salvar a sessão", isOn: Binding(
+                get: { viewModel.sessionSettings.recordingEnabled },
+                set: { viewModel.sessionSettings.recordingEnabled = $0 }
+            ))
+            .disabled(viewModel.isRunning || isRequestingPermissions)
             Button {
                 Task { await viewModel.toggleCapture() }
             } label: {

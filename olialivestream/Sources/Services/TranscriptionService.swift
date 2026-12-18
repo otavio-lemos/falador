@@ -3,10 +3,15 @@ import Foundation
 import Speech
 
 /// Captures microphone audio and emits the recognizer's latest full transcript.
+///
+/// `bufferHandler`, when provided, receives every buffer from the same input
+/// tap that feeds the recognizer — no second tap is installed on bus 0. It is
+/// invoked on the audio engine's real-time thread and must be thread-safe.
 @MainActor
 protocol TranscriptionService: AnyObject {
     func startTranscribing(
         languageCode: String,
+        bufferHandler: ((AVAudioPCMBuffer) -> Void)?,
         onUpdate: @escaping @MainActor (String) -> Void,
         onFailure: @escaping @MainActor (String) -> Void
     ) async throws
@@ -23,6 +28,7 @@ final class SpeechTranscriptionService: TranscriptionService {
 
     func startTranscribing(
         languageCode: String,
+        bufferHandler: ((AVAudioPCMBuffer) -> Void)?,
         onUpdate: @escaping @MainActor (String) -> Void,
         onFailure: @escaping @MainActor (String) -> Void
     ) async throws {
@@ -59,6 +65,7 @@ final class SpeechTranscriptionService: TranscriptionService {
 
         inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
             request.append(buffer)
+            bufferHandler?(buffer)
         }
         isTapInstalled = true
         audioEngine.prepare()
