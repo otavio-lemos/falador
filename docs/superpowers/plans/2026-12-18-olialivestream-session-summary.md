@@ -54,6 +54,7 @@
 - Modify: Files/falador/olialivestream/Sources/LiveTTViewModel.swift
 - Create: Files/falador/olialivestream/Sources/Views/LiveTranslationPanel.swift
 - Modify: Files/falador/olialivestream/Sources/ContentView.swift
+- Modify: Files/falador/olialivestream/LiveTranscribeTranslate.xcodeproj/project.pbxproj
 - Test: Files/falador/olialivestream/Tests/LiveTranscribeTranslateTests/LiveTranslationSettingsTests.swift
 
 **Interfaces:**

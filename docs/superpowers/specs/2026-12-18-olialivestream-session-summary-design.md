@@ -21,7 +21,7 @@ Transformar o olialivestream em um assistente de reunião/apresentação, preser
   - cor do texto: amarelo, branco ou preto;
   - cor do fundo: branco ou preto;
   - transparência do fundo: percentual ajustável.
-- A caixa da tradução pode ser ampliada/reduzida para os lados e para baixo.
+- A caixa da tradução pode ser ampliada/reduzida para os lados; a borda superior permanece fixa e a borda inferior ajusta a altura, sem expansão para cima.
 - A língua de origem permanece manual, como no app atual; não há auto-detecção neste escopo.
 
 ### 2.2 Item 4 — Gravação e salvamento
