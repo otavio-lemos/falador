@@ -42,6 +42,11 @@ struct ContentView: View {
             )
         }
         .padding()
+        // Fill the content area and anchor the column to the top so that
+        // vertical panel resizing grows/shrinks downward only: the panel's
+        // top edge stays fixed on screen (no upward expansion). Horizontal
+        // centering is preserved (accepted center-anchored resize).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: - Full content mode (existing)
