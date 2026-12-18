@@ -17,6 +17,7 @@ final class LiveTTViewModel: ObservableObject {
     @Published private(set) var transcriptText = ""
     @Published private(set) var translatedText = ""
     @Published private(set) var state: AppState = .idle
+    @Published var liveTranslationSettings = LiveTranslationSettings()
 
     private let transcriptionService: any TranscriptionService
     private let translationService: any TranslationService
