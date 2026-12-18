@@ -34,15 +34,18 @@
 
 **Files:**
 - Modify: Files/falador/olialivestream/LiveTranscribeTranslate.xcodeproj/project.pbxproj
+- Create: Files/falador/olialivestream/LiveTranscribeTranslate.xcodeproj/xcshareddata/xcschemes/LiveTranscribeTranslate.xcscheme
 - Create: Files/falador/olialivestream/Tests/LiveTranscribeTranslateTests/DisplayModeTests.swift
 
 **Interfaces:**
-- Usa o template com.apple.dt.unit.multiPlatform.unitTestBundle com Swift Testing.
+- Usa product type com.apple.product-type.bundle.unit-test com Swift Testing; o template multiPlatform não é resolvível no Xcode 27.3 para macOS.
+- O target deve ter host do app e dependência no app para permitir @testable import nas tasks seguintes.
 
-- [ ] **Step 1:** Criar o target LiveTranscribeTranslateTests com XcodeNewTarget no projeto do app.
-- [ ] **Step 2:** Adicionar um teste smoke que apenas verifica se o target de testes compila e executa.
-- [ ] **Step 3:** Executar o scheme de testes no destino macOS e confirmar PASS.
-- [ ] **Step 4:** Commit da configuração de testes.
+- [ ] **Step 1:** Criar o target LiveTranscribeTranslateTests e o scheme compartilhado no projeto do app.
+- [ ] **Step 2:** Configurar TEST_HOST e a dependência no app para permitir @testable import.
+- [ ] **Step 3:** Adicionar um teste smoke que apenas verifica se o target de testes compila e executa.
+- [ ] **Step 4:** Executar o scheme de testes no destino macOS e confirmar PASS.
+- [ ] **Step 5:** Commit da configuração de testes.
 
 ### Task 2: Modelo de exibição e personalização da tradução
 
