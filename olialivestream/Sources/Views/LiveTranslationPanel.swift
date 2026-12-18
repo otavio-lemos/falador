@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// A scrollable, resizable panel for displaying live translation text.
-/// Supports horizontal resizing on both sides and downward-only vertical resizing.
+/// Resizes horizontally on both sides. Vertically the top edge stays fixed while
+/// the bottom edge adjusts the height in both directions (drag down to grow, drag
+/// up to shrink down to a 100pt minimum); the panel never expands upward.
 /// Styling is driven by LiveTranslationSettings.
 struct LiveTranslationPanel: View {
     let text: String
@@ -41,7 +43,9 @@ struct LiveTranslationPanel: View {
                 in: RoundedRectangle(cornerRadius: 12)
             )
 
-            // Resize handle at bottom-right corner (downward + rightward only)
+            // Resize handle at the bottom-right corner: drag horizontally to
+            // resize width on both sides; drag down/up to adjust height with
+            // the top edge fixed (no upward expansion).
             resizeHandle
         }
         .frame(width: panelSize.width, height: panelSize.height)
