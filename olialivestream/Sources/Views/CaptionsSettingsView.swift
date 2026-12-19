@@ -18,13 +18,11 @@ struct CaptionsSettingsView: View {
                 get: { settings.showsTranscript },
                 set: { shown in viewModel.updateSettings { $0.setShowsTranscript(shown) } }
             ))
-            .disabled(!settings.showsTranslation)
             .accessibilityIdentifier("showsTranscriptToggle")
             Toggle("Tradução", isOn: Binding(
                 get: { settings.showsTranslation },
                 set: { shown in viewModel.updateSettings { $0.setShowsTranslation(shown) } }
             ))
-            .disabled(!settings.showsTranscript)
             .accessibilityIdentifier("showsTranslationToggle")
 
             Picker("Disposição", selection: Binding(

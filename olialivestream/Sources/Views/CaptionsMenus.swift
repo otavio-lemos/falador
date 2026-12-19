@@ -11,13 +11,11 @@ struct CaptionsMenuBarMenu: View {
             get: { viewModel.liveTranslationSettings.showsTranscript },
             set: { shown in viewModel.updateSettings { $0.setShowsTranscript(shown) } }
         ))
-        .disabled(!viewModel.liveTranslationSettings.showsTranslation)
 
         Toggle("Tradução", isOn: Binding(
             get: { viewModel.liveTranslationSettings.showsTranslation },
             set: { shown in viewModel.updateSettings { $0.setShowsTranslation(shown) } }
         ))
-        .disabled(!viewModel.liveTranslationSettings.showsTranscript)
 
         Divider()
 
@@ -67,7 +65,6 @@ struct CaptionsMenuBarMenu: View {
         Button(viewModel.isPaused ? "Retomar" : "Pausar") {
             Task { await viewModel.togglePause() }
         }
-        .disabled(!viewModel.isRunning)
 
         Button("Sair") {
             NSApp.terminate(nil)
@@ -89,8 +86,8 @@ final class CaptionsDockMenuController: NSObject {
         let menu = NSMenu()
 
         let showMenu = NSMenu()
-        showMenu.addItem(option("Transcrição", checked: settings.showsTranscript, action: #selector(toggleTranscript), enabled: settings.showsTranslation))
-        showMenu.addItem(option("Tradução", checked: settings.showsTranslation, action: #selector(toggleTranslation), enabled: settings.showsTranscript))
+        showMenu.addItem(option("Transcrição", checked: settings.showsTranscript, action: #selector(toggleTranscript)))
+        showMenu.addItem(option("Tradução", checked: settings.showsTranslation, action: #selector(toggleTranslation)))
         menu.addItem(submenu("Exibir", showMenu))
 
         let layoutMenu = NSMenu()
@@ -121,7 +118,7 @@ final class CaptionsDockMenuController: NSObject {
         menu.addItem(submenu("Tamanho da fonte", sizeMenu))
 
         menu.addItem(.separator())
-        menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause), enabled: viewModel.isRunning))
+        menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause)))
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.target = NSApp

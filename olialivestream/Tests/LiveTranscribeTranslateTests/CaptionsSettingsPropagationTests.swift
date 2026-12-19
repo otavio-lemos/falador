@@ -82,7 +82,10 @@ import AppKit
         let idleTitles = idleMenu.items.map(\.title)
         #expect(idleTitles.contains("Sair"))
         #expect(idleTitles.contains("Pausar"))
-        #expect(idleMenu.item(withTitle: "Pausar")?.isEnabled == false)
+        #expect(idleMenu.item(withTitle: "Pausar")?.isEnabled == true)
+        let showMenu = idleMenu.item(withTitle: "Exibir")?.submenu
+        #expect(showMenu?.item(withTitle: "Transcrição")?.isEnabled == true)
+        #expect(showMenu?.item(withTitle: "Tradução")?.isEnabled == true)
 
         await viewModel.start()
         let runningMenu = controller.makeMenu()
