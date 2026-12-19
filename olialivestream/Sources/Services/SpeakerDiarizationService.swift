@@ -1,43 +1,48 @@
 import Foundation
 
-/// One diarization decision produced by a ``SpeakerDiarizing`` adapter:
-/// which anonymous speaker spoke which segment.
+/// One speaker turn produced by a ``SpeakerDiarizing`` adapter: which
+/// anonymous speaker spoke during which time range of the saved audio.
 ///
-/// `segmentIndex` refers to the position of the segment in the input array
-/// passed to ``SpeakerDiarizing/identifySpeakers(in:)``; `speakerID` is an
-/// opaque, adapter-chosen identifier that is stable within one identification
-/// pass — the same speaker always receives the same `speakerID`.
+/// `startTime`/`endTime` are seconds from the beginning of the audio file,
+/// as reported by the diarization adapter. `speakerID` is an opaque,
+/// adapter-chosen identifier that is stable within one identification pass —
+/// the same speaker always receives the same `speakerID`.
 struct SpeakerTurn: Equatable, Sendable {
-    let segmentIndex: Int
-    let speakerID: Int
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+    let speakerID: String
 }
 
 /// Injectable speaker-diarization adapter.
 ///
-/// The production adapter is **gated on explicit user approval** (Task 5,
-/// Step 4): no on-device diarization API exists in the installed Apple SDKs
-/// and no third-party dependency may be added without approval. Tests inject
-/// fakes; `DetailedTranscriptService` keeps assigning the provisional
-/// "Pessoa 1" label until a real adapter is approved and wired in.
+/// The production adapter is ``FluidAudioSpeakerDiarizer`` (Task 5, Step 4):
+/// an on-device offline batch pipeline over the saved session audio. Tests
+/// inject fakes. The adapter receives the transcript `segments` for context;
+/// alignment of its time-based turns to the transcript segments happens in
+/// ``SpeakerDiarizationService/identify(segments:audioURL:)`` by timestamp
+/// overlap.
 protocol SpeakerDiarizing: Sendable {
-    /// Analyzes the segments (in spoken order, with real timestamps) and
-    /// returns the speaker turns to identify.
-    func identifySpeakers(in segments: [TranscriptSegment]) async -> [SpeakerTurn]
+    /// Analyzes the saved audio at `audioURL` (never uploaded — on-device
+    /// inference only) and returns the speaker turns it contains.
+    func identifySpeakers(in segments: [TranscriptSegment], audioURL: URL) async throws -> [SpeakerTurn]
 }
 
-/// Post-session speaker diarization: maps anonymous speaker identifiers from
-/// a ``SpeakerDiarizing`` adapter to consistent user-facing labels
-/// ("Pessoa 1", "Pessoa 2", ...).
+/// Post-session speaker diarization: aligns the time-based speaker turns from
+/// a ``SpeakerDiarizing`` adapter to the transcript segments by timestamp
+/// overlap and maps anonymous speaker identifiers to consistent user-facing
+/// labels ("Pessoa 1", "Pessoa 2", ...).
 ///
 /// Label rules:
-/// - Labels are assigned in order of first appearance: the first speaker to
-///   speak becomes "Pessoa 1", the next distinct speaker "Pessoa 2", etc.
+/// - Each segment is aligned to the turn with the **largest timestamp
+///   overlap** with the segment's `[timestamp, timestamp + duration]` range.
+/// - Labels are assigned in order of first appearance: the first distinct
+///   speaker finds becomes "Pessoa 1", the next "Pessoa 2", etc.
 /// - A speaker keeps the same label for every segment they speak, including
 ///   non-contiguous turns.
 /// - `text`, `timestamp` and `duration` are preserved untouched, and the
 ///   segment order is preserved.
-/// - A segment with no turn in the adapter's response keeps its original
-///   (provisional) label — the service never invents a speaker.
+/// - A segment with no overlapping turn keeps its original (provisional)
+///   label — the service never invents a speaker.
 struct SpeakerDiarizationService {
     /// Prefix of the user-facing speaker labels.
     static let labelPrefix = "Pessoa"
@@ -48,26 +53,33 @@ struct SpeakerDiarizationService {
         self.diarizer = diarizer
     }
 
-    /// Identifies speakers in `segments` and returns the same segments with
-    /// consistent "Pessoa N" labels.
+    /// Identifies speakers in `segments` using the saved audio at `audioURL`
+    /// and returns the same segments with consistent "Pessoa N" labels.
     ///
-    /// Labels are assigned in order of first appearance: the first distinct
-    /// `speakerID` finds becomes "Pessoa 1", the next "Pessoa 2", etc. A
-    /// speaker keeps the same label across all of their turns. Segments
-    /// without a turn keep their original label. When the adapter reports
-    /// more than one turn for the same segment, the last one wins.
-    func identify(segments: [TranscriptSegment]) async -> [TranscriptSegment] {
-        let turns = await diarizer.identifySpeakers(in: segments)
-        var speakerIDByIndex: [Int: Int] = [:]
-        for turn in turns {
-            speakerIDByIndex[turn.segmentIndex] = turn.speakerID
-        }
-        var labelBySpeakerID: [Int: String] = [:]
+    /// Each segment is aligned to the adapter turn with the largest timestamp
+    /// overlap with the segment's `[timestamp, timestamp + duration]` range
+    /// (ties keep the earliest turn in the adapter's response). Segments with
+    /// no positive overlap keep their original label. Errors from the
+    /// diarization adapter propagate unchanged.
+    func identify(segments: [TranscriptSegment], audioURL: URL) async throws -> [TranscriptSegment] {
+        let turns = try await diarizer.identifySpeakers(in: segments, audioURL: audioURL)
+        var labelBySpeakerID: [String: String] = [:]
         var identified: [TranscriptSegment] = []
         identified.reserveCapacity(segments.count)
-        for (index, segment) in segments.enumerated() {
-            guard let speakerID = speakerIDByIndex[index] else {
-                identified.append(segment) // no turn: keep the provisional label
+        for segment in segments {
+            let segmentStart = segment.timestamp
+            let segmentEnd = segment.timestamp + segment.duration
+            var bestSpeakerID: String?
+            var bestOverlap: TimeInterval = 0
+            for turn in turns {
+                let overlap = min(segmentEnd, turn.endTime) - max(segmentStart, turn.startTime)
+                if overlap > bestOverlap {
+                    bestOverlap = overlap
+                    bestSpeakerID = turn.speakerID
+                }
+            }
+            guard let speakerID = bestSpeakerID else {
+                identified.append(segment) // no overlapping turn: keep the provisional label
                 continue
             }
             let label: String
