@@ -47,18 +47,24 @@ struct TranscriptCoverage: Equatable, Sendable {
     let lastSegmentEnd: TimeInterval?
 }
 
+protocol DetailedTranscribing {
+    func process(audioURL: URL, transcript: String) async throws -> [TranscriptSegment]
+    @discardableResult
+    func save(segments: [TranscriptSegment], audioURL: URL, transcript: String) throws -> URL
+}
+
 /// Post-session pipeline: detailed transcript with timestamps from the saved
 /// session audio.
 ///
 /// Strictly separate from the live transcription/translation path — nothing
-/// here reads from or writes to live capture. Speaker labels are provisional
-/// ("Pessoa 1") until Task 5 adds diarization; no summary is produced here.
-final class DetailedTranscriptService {
+/// here reads from or writes to live capture. Speaker labels start as
+/// provisional ("Pessoa 1") and can be refined by the diarization service.
+final class DetailedTranscriptService: DetailedTranscribing {
     /// File name of the detailed-transcript artifact saved next to the
     /// session audio. The original `session_transcript.txt` is never
     /// overwritten.
     static let detailedTranscriptFileName = "session_transcript_detailed.txt"
-    /// Provisional speaker label applied to every segment until Task 5.
+    /// Initial speaker label applied before diarization refines the segments.
     static let provisionalSpeakerLabel = "Pessoa 1"
 
     /// Whether the most recent `process` call detected a likely-truncated
@@ -106,10 +112,22 @@ final class DetailedTranscriptService {
                 duration: raw.duration
             )
         }
+        _ = try save(segments: segments, audioURL: audioURL, transcript: transcript)
+        return segments
+    }
+
+    /// Saves or updates the detailed-transcript artifact with the supplied
+    /// segments. The original live transcript artifact is never modified.
+    @discardableResult
+    func save(segments: [TranscriptSegment], audioURL: URL, transcript: String) throws -> URL {
         let coverage = Self.coverage(segments: segments, audioURL: audioURL)
         lastTranscriptPartial = coverage.isPartial
-        try saveDetailedTranscript(segments: segments, originalTranscript: transcript, audioURL: audioURL, coverage: coverage)
-        return segments
+        return try saveDetailedTranscript(
+            segments: segments,
+            originalTranscript: transcript,
+            audioURL: audioURL,
+            coverage: coverage
+        )
     }
 
     /// Duration-based sanity check comparing the audio duration with the end
@@ -160,7 +178,7 @@ final class DetailedTranscriptService {
             .deletingLastPathComponent()
             .appending(component: Self.detailedTranscriptFileName)
         var lines: [String] = [
-            "Detailed transcript — speaker labels are provisional (diarization pending Task 5).",
+            "Detailed transcript — timestamps are provided by the speech recognizer.",
             "Source audio: \(audioURL.lastPathComponent)",
             "Original transcript: \(originalTranscript)",
         ]

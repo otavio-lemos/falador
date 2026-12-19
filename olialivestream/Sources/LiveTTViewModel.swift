@@ -25,10 +25,19 @@ final class LiveTTViewModel: ObservableObject {
     /// URLs of the artifacts saved by the most recent recorded session.
     /// Nil when recording was disabled for that session (items 5/6 stay locked).
     @Published private(set) var lastRecording: SessionRecordingResult?
+    @Published private(set) var detailedSegments: [TranscriptSegment] = []
+    @Published private(set) var sessionSummary: SessionSummary?
+    @Published private(set) var isProcessingDetailedTranscript = false
+    @Published private(set) var isIdentifyingSpeakers = false
+    @Published private(set) var isGeneratingSummary = false
+    @Published private(set) var postSessionError: String?
 
     private let transcriptionService: any TranscriptionService
     private let translationService: any TranslationService
     private let sessionRecorder: SessionRecorder
+    private let detailedTranscriptService: any DetailedTranscribing
+    private let speakerDiarizationService: any SpeakerIdentifying
+    private let sessionSummaryService: any SessionSummarizing
     private let transcriptUpdates: AsyncStream<String>
     private let transcriptContinuation: AsyncStream<String>.Continuation
     /// Whether the capture session that is running (or just stopped) was
@@ -39,11 +48,18 @@ final class LiveTTViewModel: ObservableObject {
     init(
         transcriptionService: any TranscriptionService,
         translationService: any TranslationService,
-        sessionRecorder: SessionRecorder = SessionRecorder()
+        sessionRecorder: SessionRecorder = SessionRecorder(),
+        detailedTranscriptService: (any DetailedTranscribing)? = nil,
+        speakerDiarizationService: (any SpeakerIdentifying)? = nil,
+        sessionSummaryService: (any SessionSummarizing)? = nil
     ) {
         self.transcriptionService = transcriptionService
         self.translationService = translationService
         self.sessionRecorder = sessionRecorder
+        self.detailedTranscriptService = detailedTranscriptService ?? DetailedTranscriptService()
+        self.speakerDiarizationService = speakerDiarizationService
+            ?? SpeakerDiarizationService(diarizer: FluidAudioSpeakerDiarizer())
+        self.sessionSummaryService = sessionSummaryService ?? SessionSummaryService()
         let updates = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.transcriptUpdates = updates.stream
         self.transcriptContinuation = updates.continuation
@@ -65,6 +81,51 @@ final class LiveTTViewModel: ObservableObject {
     /// visible Stop controls.
     var captureSessionActive: Bool {
         isRunning || isRequestingPermissions
+    }
+
+    /// Items 5/6 remain locked until a recorded session has both saving
+    /// enabled for this capture and a saved audio artifact.
+    var isPostSessionUnlocked: Bool {
+        sessionSettings.recordingEnabled && lastRecording?.audioURL != nil
+    }
+
+    var hasDetailedTranscript: Bool {
+        isPostSessionUnlocked && !detailedSegments.isEmpty
+    }
+
+    var canGenerateDetailedTranscript: Bool {
+        isPostSessionUnlocked && !captureSessionActive && !isProcessingDetailedTranscript
+    }
+
+    var canIdentifySpeakers: Bool {
+        hasDetailedTranscript && !captureSessionActive && !isIdentifyingSpeakers
+    }
+
+    var canGenerateSummary: Bool {
+        hasDetailedTranscript && !captureSessionActive && !isGeneratingSummary
+    }
+
+    var detailedTranscriptDisplayText: String {
+        detailedSegments.map { segment in
+            "[\(segment.formattedTimestamp)] \(segment.speakerLabel): \(segment.text)"
+        }.joined(separator: "\n")
+    }
+
+    var sessionSummaryDisplayText: String {
+        guard let sessionSummary else { return "" }
+        var lines = [sessionSummary.isFallback ? "Resumo local (fallback):" : "Pontos tratados:"]
+        lines.append(contentsOf: sessionSummary.discussedPoints.map { "- \($0)" })
+        lines.append("Tarefas por pessoa:")
+        if sessionSummary.tasksByPerson.isEmpty {
+            lines.append("Nenhuma tarefa explícita identificada.")
+        } else {
+            for speaker in sessionSummary.tasksByPerson.keys.sorted() {
+                for task in sessionSummary.tasksByPerson[speaker] ?? [] {
+                    lines.append("- \(speaker): \(task)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     func runTranslationSession(_ session: TranslationSession) async {
@@ -119,6 +180,9 @@ final class LiveTTViewModel: ObservableObject {
         transcriptText = ""
         translatedText = ""
         lastRecording = nil
+        detailedSegments = []
+        sessionSummary = nil
+        postSessionError = nil
         state = .requestingPermissions
 
         do {
@@ -161,6 +225,62 @@ final class LiveTTViewModel: ObservableObject {
             lastRecording = SessionRecordingResult(audioURL: audioURL, transcriptURL: transcriptURL)
         }
         state = .idle
+    }
+
+    /// Post-session steps are explicit user actions. In particular, stopping
+    /// a recording never starts Speech recognition or downloads diarization
+    /// models behind the user's back.
+    func generateDetailedTranscript() async {
+        guard canGenerateDetailedTranscript,
+              let audioURL = lastRecording?.audioURL else { return }
+        isProcessingDetailedTranscript = true
+        postSessionError = nil
+        defer { isProcessingDetailedTranscript = false }
+        do {
+            let segments = try await detailedTranscriptService.process(
+                audioURL: audioURL,
+                transcript: transcriptText
+            )
+            detailedSegments = segments
+            sessionSummary = nil
+        } catch {
+            postSessionError = "Falha ao gerar transcrição detalhada: \(error.localizedDescription)"
+        }
+    }
+
+    func identifySpeakersInRecording() async {
+        guard canIdentifySpeakers,
+              let audioURL = lastRecording?.audioURL else { return }
+        isIdentifyingSpeakers = true
+        postSessionError = nil
+        defer { isIdentifyingSpeakers = false }
+        do {
+            let identifiedSegments = try await speakerDiarizationService.identify(
+                segments: detailedSegments,
+                audioURL: audioURL
+            )
+            detailedSegments = identifiedSegments
+            sessionSummary = nil
+            do {
+                _ = try detailedTranscriptService.save(
+                    segments: identifiedSegments,
+                    audioURL: audioURL,
+                    transcript: transcriptText
+                )
+            } catch {
+                postSessionError = "Falantes identificados, mas o transcript detalhado salvo não pôde ser atualizado: \(error.localizedDescription)"
+            }
+        } catch {
+            postSessionError = "Falha ao identificar falantes: \(error.localizedDescription)"
+        }
+    }
+
+    func generateSessionSummary() async {
+        guard canGenerateSummary else { return }
+        isGeneratingSummary = true
+        postSessionError = nil
+        defer { isGeneratingSummary = false }
+        sessionSummary = await sessionSummaryService.summarize(segments: detailedSegments)
     }
 
     func handleTranscriptUpdate(_ text: String) {

@@ -90,8 +90,78 @@ struct ContentView: View {
             .accessibilityIdentifier("captureButton")
             textPanel(title: "Transcrição ao vivo", text: viewModel.transcriptText, placeholder: "A fala reconhecida aparecerá aqui.")
             textPanel(title: "Tradução ao vivo", text: viewModel.translatedText, placeholder: "A tradução aparecerá aqui.")
+            if viewModel.isPostSessionUnlocked {
+                postSessionView
+            }
         }
         .padding()
+    }
+
+    // MARK: - Post-session detailed transcript, speakers and summary
+
+    private var postSessionView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pós-sessão").font(.headline)
+            if !viewModel.hasDetailedTranscript {
+                Button("Gerar transcrição detalhada") {
+                    Task { await viewModel.generateDetailedTranscript() }
+                }
+                .disabled(!viewModel.canGenerateDetailedTranscript)
+                .accessibilityIdentifier("detailedTranscriptButton")
+                if viewModel.isProcessingDetailedTranscript {
+                    ProgressView("Gerando transcrição detalhada…")
+                }
+            } else {
+                compactTextPanel(
+                    title: "Item 5 - Transcrição detalhada",
+                    text: viewModel.detailedTranscriptDisplayText,
+                    placeholder: "Nenhum segmento detalhado."
+                )
+                Button("Identificar falantes") {
+                    Task { await viewModel.identifySpeakersInRecording() }
+                }
+                .disabled(!viewModel.canIdentifySpeakers)
+                .accessibilityIdentifier("identifySpeakersButton")
+                Button("Gerar resumo (Item 6)") {
+                    Task { await viewModel.generateSessionSummary() }
+                }
+                .disabled(!viewModel.canGenerateSummary)
+                .accessibilityIdentifier("sessionSummaryButton")
+                if viewModel.isIdentifyingSpeakers {
+                    ProgressView("Identificando falantes…")
+                }
+                if viewModel.isGeneratingSummary {
+                    ProgressView("Gerando resumo…")
+                }
+                if viewModel.sessionSummary != nil {
+                    compactTextPanel(
+                        title: "Item 6 - Resumo da reunião",
+                        text: viewModel.sessionSummaryDisplayText,
+                        placeholder: ""
+                    )
+                }
+            }
+            if let postSessionError = viewModel.postSessionError {
+                Text(postSessionError)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding()
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func compactTextPanel(title: String, text: String, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline).fontWeight(.semibold)
+            ScrollView {
+                Text(text.isEmpty ? placeholder : text)
+                    .foregroundStyle(text.isEmpty ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(height: 140)
+        }
     }
 
     // MARK: - Settings controls

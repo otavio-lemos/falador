@@ -2,9 +2,9 @@ import Foundation
 
 /// One segment of the post-session detailed transcript.
 ///
-/// The speaker label is provisional ("Pessoa 1" for every segment until
-/// Task 5 adds diarization). `timestamp`/`duration` are real values provided
-/// by Apple's indexed Speech APIs — never fabricated.
+/// The speaker label starts provisional ("Pessoa 1") and may be refined by
+/// diarization. `timestamp`/`duration` are real values provided by Apple's
+/// indexed Speech APIs — never fabricated.
 struct TranscriptSegment: Equatable, Sendable {
     let text: String
     let speakerLabel: String

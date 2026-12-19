@@ -44,7 +44,11 @@ protocol SpeakerDiarizing: Sendable {
 ///   segment order is preserved.
 /// - A segment with no overlapping turn keeps its original (provisional)
 ///   label — the service never invents a speaker.
-struct SpeakerDiarizationService {
+protocol SpeakerIdentifying {
+    func identify(segments: [TranscriptSegment], audioURL: URL) async throws -> [TranscriptSegment]
+}
+
+struct SpeakerDiarizationService: SpeakerIdentifying {
     /// Prefix of the user-facing speaker labels.
     static let labelPrefix = "Pessoa"
 

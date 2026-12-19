@@ -130,10 +130,10 @@
 - SessionSummaryService.summarize(segments: [TranscriptSegment]) async -> SessionSummary.
 - SessionSummary: pontos tratados e tarefas por pessoa.
 
-- [ ] **Step 1:** Escrever testes que devem falhar com summarizer fake e cenário de modelo indisponível.
-- [ ] **Step 2:** Executar e confirmar FAIL.
-- [ ] **Step 3:** Implementar resumo com FoundationModels quando disponível e fallback local determinístico.
-- [ ] **Step 4:** Executar testes e validar o resumo manual.
+- [x] **Step 1:** Escrever testes que devem falhar com summarizer fake e cenário de modelo indisponível.
+- [x] **Step 2:** Executar e confirmar FAIL.
+- [x] **Step 3:** Implementar resumo com FoundationModels quando disponível e fallback local determinístico.
+- [ ] **Step 4:** Executar testes e validar o resumo manual. Testes automatizados passaram; validação manual com o modelo real está NÃO VERIFICADA.
 
 ### Task 7: Integração e validação final
 
@@ -141,7 +141,7 @@
 - Modify: Files/falador/olialivestream/Sources/ContentView.swift
 - Modify: Files/falador/olialivestream/Sources/LiveTTViewModel.swift
 
-- [ ] **Step 1:** Liberar itens 5/6 somente quando item 4 estiver habilitado e o detalhamento estiver pronto.
-- [ ] **Step 2:** Executar todos os testes do target.
-- [ ] **Step 3:** Build do app no macOS.
-- [ ] **Step 4:** Validar E2E: gravar, salvar, gerar transcript detalhado com timestamps, gerar resumo e conferir que a tradução ao vivo continua funcionando.
+- [x] **Step 1:** Liberar itens 5/6 somente quando item 4 estiver habilitado e o detalhamento estiver pronto.
+- [x] **Step 2:** Executar todos os testes do target.
+- [x] **Step 3:** Build do app no macOS.
+- [ ] **Step 4:** Validar E2E: gravar, salvar, gerar transcript detalhado com timestamps, gerar resumo e conferir que a tradução ao vivo continua funcionando. NÃO VERIFICADO: não houve gravação com microfone, modelo FluidAudio/FoundationModels real ou validação visual manual.
