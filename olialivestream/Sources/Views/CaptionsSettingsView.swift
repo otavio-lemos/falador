@@ -80,6 +80,7 @@ struct CaptionsSettingsView: View {
             percentageSlider(title: "Opacidade", value: settings.opacity) { value in
                 viewModel.updateSettings { $0.opacity = value }
             }
+            .accessibilityHint("Opacidade e transparência são inversas: 100% opaco = 0% transparente")
             percentageSlider(title: "Blur", value: settings.blur) { value in
                 viewModel.updateSettings { $0.blur = value }
             }

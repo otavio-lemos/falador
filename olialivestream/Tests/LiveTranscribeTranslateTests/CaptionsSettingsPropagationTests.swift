@@ -121,6 +121,7 @@ import AppKit
 
         trigger(menu.item(withTitle: "Opacidade")?.submenu?.item(withTitle: "30%"))
         #expect(viewModel.liveTranslationSettings.opacity == 30)
+        #expect(viewModel.liveTranslationSettings.transparency == 70)
 
         trigger(menu.item(withTitle: "Blur")?.submenu?.item(withTitle: "90%"))
         #expect(viewModel.liveTranslationSettings.blur == 90)

@@ -117,16 +117,13 @@ struct LiveTranslationPanel: View {
             }
             .frame(width: panelSize.size.width, height: panelSize.size.height)
             .background {
-                // Blur = strength of the blur of what is behind the panel,
-                // opacity = alpha of the background color only, transparency
-                // = alpha of the whole background.
+                // Blur = how much what is behind is blurred; opacity (inverse
+                // of transparency) = how much light the background blocks.
                 ZStack {
                     if let blurMaterial {
                         RoundedRectangle(cornerRadius: 20).fill(blurMaterial)
                     }
-                    RoundedRectangle(cornerRadius: 20)
-                        .fill(backgroundColor)
-                        .opacity(settings.colorOpacity)
+                    RoundedRectangle(cornerRadius: 20).fill(backgroundColor)
                 }
                 .opacity(settings.backgroundOpacity)
             }
