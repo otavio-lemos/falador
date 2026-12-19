@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct LiveTranscribeTranslateApp: App {
@@ -7,18 +10,21 @@ struct LiveTranscribeTranslateApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup {
-            #if os(macOS)
+        #if os(macOS)
+        // Single main window: reopening from the Dock never spawns duplicates.
+        Window("LiveTranscribeTranslate", id: "main") {
             ContentView(viewModel: appDelegate.viewModel)
-            #else
+        }
+        #else
+        WindowGroup {
             ContentView(
                 viewModel: LiveTTViewModel(
                     transcriptionService: SpeechTranscriptionService(),
                     translationService: AppleOnDeviceTranslationService()
                 )
             )
-            #endif
         }
+        #endif
         #if os(macOS)
         MenuBarExtra("LiveTranscribeTranslate", systemImage: "captions.bubble") {
             CaptionsMenuBarMenu(viewModel: appDelegate.viewModel)
@@ -43,9 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         translationService: AppleOnDeviceTranslationService()
     )
     private lazy var dockMenuController = CaptionsDockMenuController(viewModel: viewModel)
+    /// App-wide overlay: owned here (not by ContentView) so closing and
+    /// reopening the main window never creates a second set of caption panels.
+    private var overlayManager: FloatingTranslationWindowManager?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        overlayManager = FloatingTranslationWindowManager(viewModel: viewModel)
+    }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         dockMenuController.makeMenu()
     }
+
+    var applicationShouldTerminateAfterLastWindowClosed: Bool { false }
 }
 #endif

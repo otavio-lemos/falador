@@ -4,9 +4,6 @@ import Translation
 struct ContentView: View {
     @StateObject private var viewModel: LiveTTViewModel
     @State private var settingsExpanded = true
-    #if os(macOS)
-    @State private var floatingWindowManager: FloatingTranslationWindowManager?
-    #endif
 
     init(viewModel: LiveTTViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -27,13 +24,6 @@ struct ContentView: View {
         }
         .translationTask(viewModel.translationConfiguration) { session in
             await viewModel.runTranslationSession(session)
-        }
-        .onAppear {
-            #if os(macOS)
-            if floatingWindowManager == nil {
-                floatingWindowManager = FloatingTranslationWindowManager(viewModel: viewModel)
-            }
-            #endif
         }
     }
 
