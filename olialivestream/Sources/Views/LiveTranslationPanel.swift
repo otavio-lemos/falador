@@ -77,16 +77,10 @@ struct LiveTranslationPanel: View {
         }
     }
 
-    /// Blur percentage mapped to real material strength; 0% means no blur.
-    private var blurMaterial: Material? {
-        switch settings.blur {
-        case ..<1: nil
-        case ..<20: .ultraThinMaterial
-        case ..<40: .thinMaterial
-        case ..<60: .regularMaterial
-        case ..<80: .thickMaterial
-        default: .ultraThickMaterial
-        }
+    /// Blur percentage mapped to the behind-window blur radius in points:
+    /// 0% = sharp, 50% = the 30pt system blur, 100% = 60pt.
+    private var blurRadius: Double {
+        Double(settings.blur) * 0.6
     }
 
     var body: some View {
@@ -117,15 +111,18 @@ struct LiveTranslationPanel: View {
             }
             .frame(width: panelSize.size.width, height: panelSize.size.height)
             .background {
-                // Blur = how much what is behind is blurred; opacity (inverse
-                // of transparency) = how much light the background blocks.
+                // Blur = pure defocus of what is behind the panel (0% = sharp,
+                // independent of color and transparency); transparency = alpha
+                // of the chosen background color over it.
                 ZStack {
-                    if let blurMaterial {
-                        RoundedRectangle(cornerRadius: 20).fill(blurMaterial)
+                    if settings.blur > 0 {
+                        AdjustableBlurView(radius: blurRadius)
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
                     }
-                    RoundedRectangle(cornerRadius: 20).fill(backgroundColor)
+                    RoundedRectangle(cornerRadius: 20)
+                        .fill(backgroundColor)
+                        .opacity(settings.backgroundOpacity)
                 }
-                .opacity(settings.backgroundOpacity)
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 20)
