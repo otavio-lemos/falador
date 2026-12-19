@@ -212,6 +212,7 @@
 		A10000000000000000000030 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ARCHS = arm64;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ENABLE_TESTING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -226,6 +227,7 @@
 		A10000000000000000000031 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ARCHS = arm64;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
@@ -364,6 +366,7 @@
 /* Begin XCSwiftPackageProductDependency section */
 		1DF7E7CD30D60E50009A97E1 /* FluidAudio */ = {
 			isa = XCSwiftPackageProductDependency;
+			package = 1DF7E7CC30D60E50009A97E1 /* XCLocalSwiftPackageReference "FluidAudio" */;
 			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */
