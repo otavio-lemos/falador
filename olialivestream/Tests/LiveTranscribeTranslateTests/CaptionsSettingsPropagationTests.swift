@@ -113,6 +113,11 @@ import AppKit
         trigger(menu.item(withTitle: "Cor da fonte")?.submenu?.item(withTitle: "Amarelo"))
         #expect(viewModel.liveTranslationSettings.textColor == .yellow)
 
+        let transparencyMenu = menu.item(withTitle: "Transparência")?.submenu
+        #expect(transparencyMenu?.items.count == 11)
+        trigger(transparencyMenu?.item(withTitle: "80%"))
+        #expect(viewModel.liveTranslationSettings.transparency == 80)
+
         trigger(menu.item(withTitle: "Exibir")?.submenu?.item(withTitle: "Transcrição"))
         #expect(viewModel.liveTranslationSettings.showsTranscript == false)
         #expect(viewModel.liveTranslationSettings.showsTranslation == true)

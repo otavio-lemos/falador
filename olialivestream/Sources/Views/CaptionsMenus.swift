@@ -60,6 +60,18 @@ struct CaptionsMenuBarMenu: View {
             }
         }
 
+        VStack(alignment: .leading) {
+            Text("Transparência: \(viewModel.liveTranslationSettings.transparency)%")
+            Slider(
+                value: Binding(
+                    get: { Double(viewModel.liveTranslationSettings.transparency) },
+                    set: { value in viewModel.updateSettings { $0.transparency = Int(value) } }
+                ),
+                in: 0...100,
+                step: 1
+            )
+        }
+
         Divider()
 
         Button(viewModel.isPaused ? "Retomar" : "Pausar") {
@@ -116,6 +128,15 @@ final class CaptionsDockMenuController: NSObject {
             sizeMenu.addItem(item)
         }
         menu.addItem(submenu("Tamanho da fonte", sizeMenu))
+
+        // NSMenu has no slider; percentages stand in for the transparency bar.
+        let transparencyMenu = NSMenu()
+        for percent in stride(from: 0, through: 100, by: 10) {
+            let item = option("\(percent)%", checked: settings.transparency == percent, action: #selector(selectTransparency(_:)))
+            item.representedObject = percent
+            transparencyMenu.addItem(item)
+        }
+        menu.addItem(submenu("Transparência", transparencyMenu))
 
         menu.addItem(.separator())
         menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause)))
@@ -186,6 +207,11 @@ final class CaptionsDockMenuController: NSObject {
         guard let raw = sender.representedObject as? String,
               let size = LiveTranslationFontSize(rawValue: raw) else { return }
         viewModel.updateSettings { $0.fontSize = size }
+    }
+
+    @objc private func selectTransparency(_ sender: NSMenuItem) {
+        guard let percent = sender.representedObject as? Int else { return }
+        viewModel.updateSettings { $0.transparency = percent }
     }
 
     @objc private func togglePause() {
