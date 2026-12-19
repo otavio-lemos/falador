@@ -1,5 +1,7 @@
 import Testing
+import AVFoundation
 import Foundation
+import Speech
 @testable import LiveTranscribeTranslate
 
 // MARK: - Fakes
@@ -183,5 +185,162 @@ private func makeSessionDirectory() throws -> URL {
         await #expect(throws: DetailedTranscriptError.indexedTranscriptionUnavailable("sem modelo indexado")) {
             try await service.process(audioURL: dir.appending(component: "session_audio.caf"), transcript: "t")
         }
+    }
+}
+
+// MARK: - Fix round 1: duration-based completeness check (finding 1)
+
+private enum TestAudioError: Error {
+    case formatUnavailable
+    case bufferUnavailable
+}
+
+/// Writes a real silent CAF of known duration so the duration-based
+/// completeness check has an actual file to read.
+private func makeSilentAudio(durationSeconds: Double, directory: URL) throws -> URL {
+    let sampleRate: Double = 8_000
+    let url = directory.appending(component: "silent_\(Int(durationSeconds))s.caf")
+    guard let format = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: sampleRate,
+        channels: 1,
+        interleaved: true
+    ) else {
+        throw TestAudioError.formatUnavailable
+    }
+    let frameCount = AVAudioFrameCount(durationSeconds * sampleRate)
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+        throw TestAudioError.bufferUnavailable
+    }
+    buffer.frameLength = frameCount
+    if let channelData = buffer.int16ChannelData {
+        let firstChannel = channelData[0]
+        for i in 0..<Int(frameCount) {
+            firstChannel[i] = 0
+        }
+    }
+    let file = try AVAudioFile(
+        forWriting: url,
+        settings: format.settings,
+        commonFormat: .pcmFormatInt16,
+        interleaved: true
+    )
+    try file.write(from: buffer)
+    try file.close()
+    return url
+}
+
+@Suite struct DetailedTranscriptCoverageTests {
+
+    @Test func processFlagsTruncatedTranscript() async throws {
+        // 10 s of audio but the recognizer's last segment ends at 2.5 s:
+        // the signature of a truncated final result (gap 7.5 s > threshold
+        // max(2 s, 25% of 10 s = 2.5 s)).
+        let dir = try makeSessionDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audioURL = try makeSilentAudio(durationSeconds: 10, directory: dir)
+        let fake = FakeIndexedSegmentProvider(segments: [
+            RawTranscriptSegment(text: "só a primeira frase", timestamp: 2.0, duration: 0.5),
+        ])
+        let service = DetailedTranscriptService(segmentProvider: fake)
+
+        _ = try await service.process(audioURL: audioURL, transcript: "original")
+
+        #expect(service.lastTranscriptPartial == true)
+        let artifactURL = dir.appending(component: DetailedTranscriptService.detailedTranscriptFileName)
+        let content = try String(contentsOf: artifactURL, encoding: .utf8)
+        #expect(content.contains("PARTIAL"))
+    }
+
+    @Test func processDoesNotFlagCompleteTranscript() async throws {
+        // Segments cover the audio until 9.5 s of a 10 s file (gap 0.5 s).
+        let dir = try makeSessionDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audioURL = try makeSilentAudio(durationSeconds: 10, directory: dir)
+        let fake = FakeIndexedSegmentProvider(segments: [
+            RawTranscriptSegment(text: "frase completa", timestamp: 9.0, duration: 0.5),
+        ])
+        let service = DetailedTranscriptService(segmentProvider: fake)
+
+        _ = try await service.process(audioURL: audioURL, transcript: "original")
+
+        #expect(service.lastTranscriptPartial == false)
+        let artifactURL = dir.appending(component: DetailedTranscriptService.detailedTranscriptFileName)
+        let content = try String(contentsOf: artifactURL, encoding: .utf8)
+        #expect(!content.contains("PARTIAL"))
+    }
+
+    @Test func processToleratesTrailingSilence() async throws {
+        // Last segment ends at 8.0 s of a 10 s file: a 2.0 s gap is below
+        // the threshold max(2 s, 25% of 10 s = 2.5 s). Trailing silence in a
+        // real capture must not be flagged as recognizer truncation.
+        let dir = try makeSessionDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audioURL = try makeSilentAudio(durationSeconds: 10, directory: dir)
+        let fake = FakeIndexedSegmentProvider(segments: [
+            RawTranscriptSegment(text: "última frase", timestamp: 7.5, duration: 0.5),
+        ])
+        let service = DetailedTranscriptService(segmentProvider: fake)
+
+        _ = try await service.process(audioURL: audioURL, transcript: "original")
+
+        #expect(service.lastTranscriptPartial == false)
+    }
+
+    @Test func coverageIsNotPartialWhenAudioIsUnreadable() {
+        // No audio file at all: the sanity check is a no-op and never
+        // flags partial — it must not fabricate a completeness verdict.
+        let coverage = DetailedTranscriptService.coverage(
+            segments: [TranscriptSegment(text: "a", speakerLabel: "Pessoa 1", timestamp: 1.0, duration: 1.0)],
+            audioURL: URL(fileURLWithPath: "/nonexistent-session-audio.caf")
+        )
+        #expect(coverage.isPartial == false)
+        #expect(coverage.audioDuration == nil)
+    }
+}
+
+// MARK: - Fix round 1: RecognitionContinuationBox lock discipline (finding 2)
+
+private final class FakeRetainedTask {}
+
+@Suite struct RecognitionContinuationBoxTests {
+
+    @Test func boxResumesContinuationOnlyOnce() async {
+        let box = RecognitionContinuationBox<FakeRetainedTask>()
+        var caught: Error?
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<SFSpeechRecognitionResult, Error>) in
+                box.resume(cont, throwing: DetailedTranscriptError.noSegmentsRecognized)
+                // Double resume must be a no-op; unguarded it would crash
+                // the test process with "continuation already resumed".
+                box.resume(cont, throwing: DetailedTranscriptError.noSegmentsRecognized)
+            }
+            Issue.record("Expected the continuation to throw")
+        } catch let error as DetailedTranscriptError {
+            caught = error
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect((caught as? DetailedTranscriptError) == DetailedTranscriptError.noSegmentsRecognized)
+    }
+
+    @Test func boxRetainsTaskUntilTerminalEventAndNeverResurrects() async {
+        let box = RecognitionContinuationBox<FakeRetainedTask>()
+        var caught: Error?
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<SFSpeechRecognitionResult, Error>) in
+                let task = FakeRetainedTask()
+                box.retainTask(task)
+                #expect(box.hasRetainedTask)
+                box.resume(cont, throwing: DetailedTranscriptError.noSegmentsRecognized) // terminal event
+                #expect(!box.hasRetainedTask) // task released at the terminal event
+                box.retainTask(task) // after the terminal event: must be a no-op
+                #expect(!box.hasRetainedTask) // ...never resurrect retention
+            }
+            Issue.record("Expected the continuation to throw")
+        } catch {
+            caught = error
+        }
+        #expect(caught is DetailedTranscriptError)
     }
 }

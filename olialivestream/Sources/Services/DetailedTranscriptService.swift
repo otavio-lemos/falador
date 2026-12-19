@@ -36,6 +36,17 @@ enum DetailedTranscriptError: LocalizedError, Equatable {
     }
 }
 
+/// Result of the duration-based completeness sanity check.
+struct TranscriptCoverage: Equatable, Sendable {
+    /// True when the last segment ends well before the audio ends — the
+    /// signature of a truncated (partial) final result.
+    let isPartial: Bool
+    /// Audio duration when it could be read from the file, else nil.
+    let audioDuration: TimeInterval?
+    /// End (timestamp + duration) of the last segment, else nil.
+    let lastSegmentEnd: TimeInterval?
+}
+
 /// Post-session pipeline: detailed transcript with timestamps from the saved
 /// session audio.
 ///
@@ -49,6 +60,11 @@ final class DetailedTranscriptService {
     static let detailedTranscriptFileName = "session_transcript_detailed.txt"
     /// Provisional speaker label applied to every segment until Task 5.
     static let provisionalSpeakerLabel = "Pessoa 1"
+
+    /// Whether the most recent `process` call detected a likely-truncated
+    /// transcription via the duration-based sanity check. Signal only —
+    /// `process` never throws for incompleteness (see `coverage`).
+    private(set) var lastTranscriptPartial = false
 
     private let segmentProvider: any IndexedSegmentProviding
     let locale: Locale
@@ -68,6 +84,9 @@ final class DetailedTranscriptService {
     ///   (`session_transcript_detailed.txt`) next to the audio file, with the
     ///   original live `transcript` embedded for traceability. The original
     ///   transcript file is never modified.
+    /// - After returning, `lastTranscriptPartial` tells whether the
+    ///   duration-based sanity check detected a likely-truncated
+    ///   transcription; when partial, the artifact carries a WARNING line.
     ///
     /// Throws ``DetailedTranscriptError/indexedTranscriptionUnavailable(_:)``
     /// when no indexed API can provide real timestamps — timestamps are
@@ -87,17 +106,55 @@ final class DetailedTranscriptService {
                 duration: raw.duration
             )
         }
-        try saveDetailedTranscript(segments: segments, originalTranscript: transcript, audioURL: audioURL)
+        let coverage = Self.coverage(segments: segments, audioURL: audioURL)
+        lastTranscriptPartial = coverage.isPartial
+        try saveDetailedTranscript(segments: segments, originalTranscript: transcript, audioURL: audioURL, coverage: coverage)
         return segments
     }
 
+    /// Duration-based sanity check comparing the audio duration with the end
+    /// of the last segment.
+    ///
+    /// Returns `isPartial` when the recognizer's coverage ends more than
+    /// `max(2 s, 25% of the audio duration)` before the audio ends — the
+    /// signature of a truncated final result (e.g. the on-device recognizer
+    /// stopping mid-file). The threshold tolerates trailing silence in real
+    /// captures, which is why this **signals** (`lastTranscriptPartial` plus
+    /// a WARNING line in the artifact) instead of throwing: trailing silence
+    /// is indistinguishable from truncation using segment data alone, so
+    /// throwing would false-positive on normal sessions. If the audio file
+    /// cannot be read, the check is a no-op and never flags partial — no
+    /// completeness verdict is fabricated.
+    static func coverage(segments: [TranscriptSegment], audioURL: URL) -> TranscriptCoverage {
+        guard let audioFile = try? AVAudioFile(forReading: audioURL),
+              audioFile.processingFormat.sampleRate > 0 else {
+            return TranscriptCoverage(isPartial: false, audioDuration: nil, lastSegmentEnd: nil)
+        }
+        let audioDuration = Double(audioFile.length) / audioFile.processingFormat.sampleRate
+        let lastSegmentEnd = segments.map { $0.timestamp + $0.duration }.max()
+        guard let lastSegmentEnd else {
+            return TranscriptCoverage(isPartial: false, audioDuration: audioDuration, lastSegmentEnd: nil)
+        }
+        let gap = audioDuration - lastSegmentEnd
+        let threshold = max(2.0, audioDuration * 0.25)
+        return TranscriptCoverage(
+            isPartial: gap > threshold,
+            audioDuration: audioDuration,
+            lastSegmentEnd: lastSegmentEnd
+        )
+    }
+
     /// Writes the detailed-transcript artifact next to the session audio and
-    /// returns its URL. Never touches the original transcript file.
+    /// returns its URL. Never touches the original transcript file. When the
+    /// coverage check flags a likely-truncated transcription, the artifact
+    /// carries a WARNING line so the incompleteness is visible in the saved
+    /// artifact itself.
     @discardableResult
     private func saveDetailedTranscript(
         segments: [TranscriptSegment],
         originalTranscript: String,
-        audioURL: URL
+        audioURL: URL,
+        coverage: TranscriptCoverage
     ) throws -> URL {
         let artifactURL = audioURL
             .deletingLastPathComponent()
@@ -106,8 +163,15 @@ final class DetailedTranscriptService {
             "Detailed transcript — speaker labels are provisional (diarization pending Task 5).",
             "Source audio: \(audioURL.lastPathComponent)",
             "Original transcript: \(originalTranscript)",
-            "",
         ]
+        if coverage.isPartial,
+           let audioDuration = coverage.audioDuration,
+           let lastSegmentEnd = coverage.lastSegmentEnd {
+            lines.append(
+                "WARNING: transcript may be PARTIAL — the last segment ends at \(TranscriptSegment.formatClock(time: lastSegmentEnd)) but the audio lasts \(TranscriptSegment.formatClock(time: audioDuration)). Re-run the post-session transcription before relying on this transcript."
+            )
+        }
+        lines.append("")
         for segment in segments {
             lines.append(
                 "[\(segment.formattedTimestamp)] \(segment.speakerLabel): \(segment.text) [duração \(segment.formattedDuration)]"
@@ -208,7 +272,7 @@ struct AppleIndexedSegmentProvider: IndexedSegmentProviding {
         request.requiresOnDeviceRecognition = true
 
         let result: SFSpeechRecognitionResult = try await withCheckedThrowingContinuation { continuation in
-            let box = RecognitionContinuationBox()
+            let box = RecognitionContinuationBox<SFSpeechRecognitionTask>()
             let task = recognizer.recognitionTask(with: request) { result, error in
                 if let error {
                     box.resume(continuation, throwing: error)
@@ -216,7 +280,7 @@ struct AppleIndexedSegmentProvider: IndexedSegmentProviding {
                     box.resume(continuation, returning: result)
                 }
             }
-            box.task = task // retain the task until the terminal event
+            box.retainTask(task) // retain the task until the terminal event
         }
         // SFTranscription.segments are in spoken order; for file-based
         // requests each segment carries the recognizer's real
@@ -234,10 +298,34 @@ struct AppleIndexedSegmentProvider: IndexedSegmentProviding {
 /// Guards a checked continuation against double-resume: the recognition
 /// handler can fire again after a terminal event. Also retains the recognition
 /// task until that event so the task is not released mid-flight.
-private final class RecognitionContinuationBox {
+///
+/// All mutable state is guarded by `lock` — including the retained task,
+/// which is only ever touched through the locked `retainTask` setter, the
+/// locked `hasRetainedTask` reader and the locked `resume` methods. The box
+/// is generic over the task type so the retention discipline is testable
+/// with fake objects.
+final class RecognitionContinuationBox<Task: AnyObject> {
     private let lock = NSLock()
     private var resumed = false
-    var task: SFSpeechRecognitionTask?
+    private var retainedTask: Task?
+
+    /// Retains the recognition task until the terminal event. Locked setter:
+    /// a no-op after the terminal event, so the retain cycle
+    /// (task → handler → box → task) is never resurrected — whether the
+    /// terminal event fired before or after this call.
+    func retainTask(_ task: Task) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return }
+        retainedTask = task
+    }
+
+    /// Whether a task is currently retained. Internal for test observability.
+    var hasRetainedTask: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return retainedTask != nil
+    }
 
     func resume(
         _ continuation: CheckedContinuation<SFSpeechRecognitionResult, Error>,
@@ -247,7 +335,7 @@ private final class RecognitionContinuationBox {
         defer { lock.unlock() }
         guard !resumed else { return }
         resumed = true
-        task = nil
+        retainedTask = nil
         continuation.resume(returning: result)
     }
 
@@ -259,7 +347,7 @@ private final class RecognitionContinuationBox {
         defer { lock.unlock() }
         guard !resumed else { return }
         resumed = true
-        task = nil
+        retainedTask = nil
         continuation.resume(throwing: error)
     }
 }
