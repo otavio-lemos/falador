@@ -6,6 +6,18 @@ import SwiftUI
 struct CaptionsMenuBarMenu: View {
     @ObservedObject var viewModel: LiveTTViewModel
 
+    /// 0-100% in 10% steps, plus the exact slider value when it is between
+    /// steps so the checkmark always matches.
+    private var transparencyOptions: [Int] {
+        var options = Array(stride(from: 0, through: 100, by: 10))
+        let current = viewModel.liveTranslationSettings.transparency
+        if !options.contains(current) {
+            options.append(current)
+            options.sort()
+        }
+        return options
+    }
+
     var body: some View {
         Toggle("Transcrição", isOn: Binding(
             get: { viewModel.liveTranslationSettings.showsTranscript },
@@ -60,16 +72,13 @@ struct CaptionsMenuBarMenu: View {
             }
         }
 
-        VStack(alignment: .leading) {
-            Text("Transparência: \(viewModel.liveTranslationSettings.transparency)%")
-            Slider(
-                value: Binding(
-                    get: { Double(viewModel.liveTranslationSettings.transparency) },
-                    set: { value in viewModel.updateSettings { $0.transparency = Int(value) } }
-                ),
-                in: 0...100,
-                step: 1
-            )
+        Picker("Transparência", selection: Binding(
+            get: { viewModel.liveTranslationSettings.transparency },
+            set: { percent in viewModel.updateSettings { $0.transparency = percent } }
+        )) {
+            ForEach(transparencyOptions, id: \.self) { percent in
+                Text("\(percent)%").tag(percent)
+            }
         }
 
         Divider()
