@@ -13,14 +13,6 @@ struct ContentView: View {
         NavigationStack {
             fullContentView
                 .navigationTitle("Live Transcribe + Translate")
-                .toolbar {
-                    LiveTranslationModeMenu(
-                        displayMode: Binding(
-                            get: { viewModel.liveTranslationSettings.displayMode },
-                            set: { viewModel.liveTranslationSettings.displayMode = $0 }
-                        )
-                    )
-                }
         }
         .translationTask(viewModel.translationConfiguration) { session in
             await viewModel.runTranslationSession(session)

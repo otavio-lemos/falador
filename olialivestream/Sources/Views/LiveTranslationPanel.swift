@@ -18,15 +18,33 @@ struct LiveTranslationPanel: View {
     var showsTranscriptOverride: Bool?
     var showsTranslationOverride: Bool?
     var showsGear = false
-    var initialSize = CGSize(width: 400, height: 200)
     var onSizeChange: ((CGSize) -> Void)?
     var onMove: ((CGSize) -> Void)?
 
-    @State private var panelSize = CGSize.zero
+    @StateObject private var panelSize: CaptionsPanelSize
     @State private var dragStartSize = CGSize.zero
     @State private var lastDragTranslation = CGSize.zero
     @State private var lastMouseLocation: CGPoint?
     @State private var showSettings = false
+
+    init(
+        viewModel: LiveTTViewModel,
+        showsTranscriptOverride: Bool? = nil,
+        showsTranslationOverride: Bool? = nil,
+        showsGear: Bool = false,
+        initialSize: CGSize = CGSize(width: 400, height: 200),
+        sharedSize: CaptionsPanelSize? = nil,
+        onSizeChange: ((CGSize) -> Void)? = nil,
+        onMove: ((CGSize) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.showsTranscriptOverride = showsTranscriptOverride
+        self.showsTranslationOverride = showsTranslationOverride
+        self.showsGear = showsGear
+        self.onSizeChange = onSizeChange
+        self.onMove = onMove
+        _panelSize = StateObject(wrappedValue: sharedSize ?? CaptionsPanelSize(size: initialSize))
+    }
 
     private var settings: LiveTranslationSettings {
         viewModel.liveTranslationSettings
@@ -52,6 +70,13 @@ struct LiveTranslationPanel: View {
         textColor.opacity(0.65)
     }
 
+    private var backgroundColor: Color {
+        switch settings.backgroundColor {
+        case .white: .white
+        case .black: .black
+        }
+    }
+
     /// Blur percentage mapped to real material strength; 0% means no blur.
     private var blurMaterial: Material? {
         switch settings.blur {
@@ -61,13 +86,6 @@ struct LiveTranslationPanel: View {
         case ..<60: .regularMaterial
         case ..<80: .thickMaterial
         default: .ultraThickMaterial
-        }
-    }
-
-    private var backgroundColor: Color {
-        switch settings.backgroundColor {
-        case .white: .white
-        case .black: .black
         }
     }
 
@@ -97,7 +115,7 @@ struct LiveTranslationPanel: View {
                     .padding(.bottom, 16)
                 }
             }
-            .frame(width: panelSize.width, height: panelSize.height)
+            .frame(width: panelSize.size.width, height: panelSize.size.height)
             .background {
                 // Blur = strength of the blur of what is behind the panel,
                 // opacity = alpha of the background color only, transparency
@@ -119,12 +137,7 @@ struct LiveTranslationPanel: View {
 
             resizeHandle
         }
-        .frame(width: panelSize.width, height: panelSize.height)
-        .onAppear {
-            if panelSize == .zero {
-                panelSize = initialSize
-            }
-        }
+        .frame(width: panelSize.size.width, height: panelSize.size.height)
     }
 
     private var header: some View {
@@ -203,16 +216,30 @@ struct LiveTranslationPanel: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if dragStartSize == .zero {
-                            dragStartSize = panelSize
+                            dragStartSize = panelSize.size
                         }
-                        panelSize.width = max(200, dragStartSize.width + value.translation.width)
-                        panelSize.height = max(100, dragStartSize.height + value.translation.height)
-                        onSizeChange?(panelSize)
+                        let size = CGSize(
+                            width: max(200, dragStartSize.width + value.translation.width),
+                            height: max(100, dragStartSize.height + value.translation.height)
+                        )
+                        panelSize.size = size
+                        onSizeChange?(size)
                     }
                     .onEnded { _ in
                         dragStartSize = .zero
                     }
             )
+    }
+}
+
+/// Shared size for the caption boxes. The two separated boxes point at one
+/// instance so they always keep the same width and height.
+@MainActor
+final class CaptionsPanelSize: ObservableObject {
+    @Published var size: CGSize
+
+    init(size: CGSize) {
+        self.size = size
     }
 }
 

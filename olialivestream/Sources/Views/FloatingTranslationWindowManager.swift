@@ -6,7 +6,8 @@ import Combine
 
 /// Hosts the always-on-top live-captions overlay. In the joined layout one
 /// panel holds transcript + translation; in the separated layout each visible
-/// line gets its own floating panel the user can move and resize on screen.
+/// line gets its own floating panel the user can move on screen, and both
+/// panels always share the same width and height.
 /// Panel frames persist between launches.
 @MainActor
 final class FloatingTranslationWindowManager {
@@ -14,11 +15,18 @@ final class FloatingTranslationWindowManager {
     private var joinedPanel: NSPanel?
     private var transcriptPanel: NSPanel?
     private var translationPanel: NSPanel?
+    /// Shared by both separated panels so their sizes stay equal.
+    private let separatedSize: CaptionsPanelSize
     private var cancellable: AnyCancellable?
     private var observers: [NSObjectProtocol] = []
 
+    private static let separatedSizeKey = "captions.size.separated"
+
     init(viewModel: LiveTTViewModel) {
         self.viewModel = viewModel
+        let storedSize = UserDefaults.standard.string(forKey: Self.separatedSizeKey)
+            .map(NSSizeFromString)
+        separatedSize = CaptionsPanelSize(size: storedSize ?? CGSize(width: 420, height: 130))
         cancellable = viewModel.$liveTranslationSettings
             .receive(on: DispatchQueue.main)
             .sink { [weak self] settings in
@@ -79,35 +87,60 @@ final class FloatingTranslationWindowManager {
     private func makeSeparatedPanel(kind: SeparatedKind) -> NSPanel {
         let visible = visibleFrame
         let key: String
-        let defaultFrame: NSRect
+        let origin: CGPoint
         switch kind {
         case .transcript:
             key = "transcript"
-            defaultFrame = NSRect(x: visible.minX + 80, y: visible.minY + 220, width: 420, height: 110)
+            origin = CGPoint(x: visible.minX + 80, y: visible.minY + 220)
         case .translation:
             key = "translation"
-            defaultFrame = NSRect(x: visible.minX + 560, y: visible.minY + 170, width: 420, height: 130)
+            origin = CGPoint(x: visible.minX + 560, y: visible.minY + 170)
         }
-        return makePanel(key: key, defaultFrame: { defaultFrame }) { size, onResize, onMove in
+        let size = separatedSize.size
+        let defaultFrame = NSRect(origin: origin, size: size)
+        return makePanel(key: key, defaultFrame: { defaultFrame }, fixedSize: size) { _, _, onMove in
             AnyView(LiveTranslationPanel(
                 viewModel: self.viewModel,
                 showsTranscriptOverride: kind == .transcript,
                 showsTranslationOverride: kind == .translation,
                 showsGear: true,
-                initialSize: size,
-                onSizeChange: onResize,
+                sharedSize: self.separatedSize,
+                onSizeChange: { [weak self] size in
+                    self?.resizeSeparatedPanels(to: size)
+                },
                 onMove: onMove
             ))
         }
     }
 
+    /// Both separated boxes always keep the same size: resize the source and
+    /// the sibling, each anchored at its own top edge.
+    private func resizeSeparatedPanels(to size: CGSize) {
+        separatedSize.size = size
+        UserDefaults.standard.set(NSStringFromSize(size), forKey: Self.separatedSizeKey)
+        setPanelSize(transcriptPanel, size)
+        setPanelSize(translationPanel, size)
+    }
+
+    private func setPanelSize(_ panel: NSPanel?, _ size: CGSize) {
+        guard let panel else { return }
+        // Keep the top edge fixed so the box grows/shrinks downward.
+        let top = panel.frame.maxY
+        panel.setContentSize(size)
+        panel.setFrameOrigin(NSPoint(x: panel.frame.origin.x, y: top - panel.frame.height))
+    }
+
     private func makePanel(
         key: String,
         defaultFrame: @escaping () -> NSRect,
+        fixedSize: CGSize? = nil,
         content: @escaping (CGSize, @escaping (CGSize) -> Void, @escaping (CGSize) -> Void) -> AnyView
     ) -> NSPanel {
         let defaultsKey = "captions.frame.\(key)"
-        let frame = UserDefaults.standard.string(forKey: defaultsKey).map(NSRectFromString) ?? defaultFrame()
+        var frame = UserDefaults.standard.string(forKey: defaultsKey).map(NSRectFromString) ?? defaultFrame()
+        if let fixedSize {
+            frame.size = fixedSize
+        }
         let panel = NSPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -128,7 +161,6 @@ final class FloatingTranslationWindowManager {
             frame.size,
             { [weak panel] size in
                 guard let panel else { return }
-                // Keep the top edge fixed so the box grows/shrinks downward.
                 let top = panel.frame.maxY
                 panel.setContentSize(size)
                 panel.setFrameOrigin(NSPoint(x: panel.frame.origin.x, y: top - panel.frame.height))
