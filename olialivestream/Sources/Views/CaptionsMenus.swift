@@ -82,9 +82,6 @@ struct CaptionsMenuBarMenu: View {
         percentagePicker("Transparência", current: viewModel.liveTranslationSettings.transparency) { percent in
             viewModel.updateSettings { $0.transparency = percent }
         }
-        percentagePicker("Opacidade", current: viewModel.liveTranslationSettings.opacity) { percent in
-            viewModel.updateSettings { $0.opacity = percent }
-        }
         percentagePicker("Blur", current: viewModel.liveTranslationSettings.blur) { percent in
             viewModel.updateSettings { $0.blur = percent }
         }
@@ -153,7 +150,6 @@ final class CaptionsDockMenuController: NSObject {
 
         // NSMenu has no slider; percentages stand in for the bars.
         menu.addItem(percentageMenu(title: "Transparência", value: settings.transparency, action: #selector(selectTransparency(_:))))
-        menu.addItem(percentageMenu(title: "Opacidade", value: settings.opacity, action: #selector(selectOpacity(_:))))
         menu.addItem(percentageMenu(title: "Blur", value: settings.blur, action: #selector(selectBlur(_:))))
 
         menu.addItem(.separator())
@@ -240,11 +236,6 @@ final class CaptionsDockMenuController: NSObject {
     @objc private func selectTransparency(_ sender: NSMenuItem) {
         guard let percent = sender.representedObject as? Int else { return }
         viewModel.updateSettings { $0.transparency = percent }
-    }
-
-    @objc private func selectOpacity(_ sender: NSMenuItem) {
-        guard let percent = sender.representedObject as? Int else { return }
-        viewModel.updateSettings { $0.opacity = percent }
     }
 
     @objc private func selectBlur(_ sender: NSMenuItem) {

@@ -14,23 +14,13 @@ import Testing
         #expect(settings.textColor == .white)
         #expect(settings.backgroundColor == .black)
         #expect(settings.transparency == 50)
-        #expect(settings.opacity == 50)
         #expect(settings.blur == 50)
     }
 
-    @Test func opacityAndTransparencyAreOpposites() {
-        var settings = LiveTranslationSettings(transparency: 20, blur: 35)
-        #expect(settings.opacity == 80)
+    @Test func transparencyAndBlurAreIndependent() {
+        let settings = LiveTranslationSettings(transparency: 20, blur: 35)
         #expect(settings.backgroundOpacity == 0.8)
         #expect(settings.blur == 35)
-
-        settings.opacity = 30
-        #expect(settings.transparency == 70)
-        #expect(settings.backgroundOpacity == 0.3)
-
-        settings.transparency = 90
-        #expect(settings.opacity == 10)
-        #expect(settings.backgroundOpacity == 0.1)
     }
 
     // MARK: - Transparency to opacity mapping

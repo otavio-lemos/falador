@@ -90,9 +90,10 @@ struct LiveTranslationSettings: Equatable, Sendable {
     var textColor: LiveTranslationTextColor
     var backgroundColor: LiveTranslationBackgroundColor
     /// Light blocked by the panel background (0% = invisible, 100% = opaque).
-    /// Opacity and transparency are opposite percentages of the same property.
+    //  Transparency and opacity are the same physical property; only
+    //  transparency is a setting.
     var transparency: Int
-    /// Strength of the blur behind the panel; independent of opacity.
+    /// Strength of the blur behind the panel; independent of transparency.
     var blur: Int
 
     init(
@@ -142,15 +143,9 @@ struct LiveTranslationSettings: Equatable, Sendable {
         }
     }
 
-    /// Inverse of transparency: 0% = fully transparent, 100% = fully opaque.
-    var opacity: Int {
-        get { 100 - transparency }
-        set { transparency = 100 - newValue }
-    }
-
     /// Maps transparency percentage (0-100) to background alpha (1.0-0.0).
     var backgroundOpacity: Double {
-        Double(opacity) / 100.0
+        Double(100 - transparency) / 100.0
     }
 }
 
