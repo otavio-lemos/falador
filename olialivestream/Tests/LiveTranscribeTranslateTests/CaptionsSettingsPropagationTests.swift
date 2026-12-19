@@ -94,7 +94,8 @@ import AppKit
 
         await viewModel.togglePause()
         let pausedMenu = controller.makeMenu()
-        #expect(pausedMenu.item(withTitle: "Retomar") != nil)
+        #expect(pausedMenu.item(withTitle: "Pausar")?.state == .on)
+        #expect(runningMenu.item(withTitle: "Pausar")?.state == .off)
         await viewModel.stop()
     }
 

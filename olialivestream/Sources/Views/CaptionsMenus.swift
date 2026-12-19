@@ -91,9 +91,14 @@ struct CaptionsMenuBarMenu: View {
 
         Divider()
 
-        Button(viewModel.isPaused ? "Retomar" : "Pausar") {
-            Task { await viewModel.togglePause() }
-        }
+        Toggle("Pausar", isOn: Binding(
+            get: { viewModel.isPaused },
+            set: { paused in
+                Task {
+                    if paused { await viewModel.pause() } else { await viewModel.resume() }
+                }
+            }
+        ))
 
         Button("Sair") {
             NSApp.terminate(nil)
@@ -152,7 +157,7 @@ final class CaptionsDockMenuController: NSObject {
         menu.addItem(percentageMenu(title: "Blur", value: settings.blur, action: #selector(selectBlur(_:))))
 
         menu.addItem(.separator())
-        menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause)))
+        menu.addItem(option("Pausar", checked: viewModel.isPaused, action: #selector(togglePause)))
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.target = NSApp
