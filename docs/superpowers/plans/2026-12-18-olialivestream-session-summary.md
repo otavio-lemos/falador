@@ -105,16 +105,19 @@
 ### Task 5: Spike e implementação de diarização
 
 **Files:**
+- Modify: Files/falador/olialivestream/LiveTranscribeTranslate.xcodeproj/project.pbxproj
 - Create: Files/falador/olialivestream/Sources/Services/SpeakerDiarizationService.swift
 - Test: Files/falador/olialivestream/Tests/LiveTranscribeTranslateTests/SpeakerDiarizationTests.swift
 
 **Interfaces:**
-- SpeakerDiarizationService.identify(segments: [TranscriptSegment]) async -> [TranscriptSegment].
+- SpeakerDiarizationService.identify(segments: [TranscriptSegment], audioURL: URL) async throws -> [TranscriptSegment].
+- SpeakerDiarizing.identifySpeakers(in segments: [TranscriptSegment], audioURL: URL) async throws -> [SpeakerTurn].
+- O adaptador real usa o áudio salvo; os segmentos são usados para alinhar os turns pelo timestamp, preservando ordem e valores reais.
 
 - [ ] **Step 1:** Escrever testes com fake para Pessoa 1/2/3 e consistência dos rótulos.
 - [ ] **Step 2:** Executar e confirmar FAIL.
 - [ ] **Step 3:** Fazer spike de diarização on-device e medir latência/qualidade.
-- [ ] **Step 4:** Só após aprovação da abordagem, implementar o adaptador real e executar os testes.
+- [ ] **Step 4:** Com a aprovação explícita já recebida, adicionar FluidAudio via Swift Package Manager, implementar o adaptador real offline/VBx com audioURL e executar os testes. Documentar licenças/atribuição e a validação com áudio multi-falante.
 
 ### Task 6: Resumo da reunião/apresentação
 

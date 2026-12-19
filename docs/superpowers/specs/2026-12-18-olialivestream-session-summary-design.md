@@ -51,6 +51,7 @@ Os itens abaixo só serão acessados quando o item 4 estiver habilitado e o novo
 - Preservar o fluxo atual de Apple Speech + Apple Translation.
 - Foundation Models só será usado quando disponível no dispositivo; terá fallback.
 - Diarização de falantes exige spike técnico antes da implementação definitiva.
+- Após o spike, foi aprovada a abordagem FluidAudio offline/VBx on-device para a Task 5, com áudio salvo, alinhamento por timestamp e dependência/modelo autorizados explicitamente.
 - Não há target de testes no projeto; o plano inclui criá-lo.
 
 ## 5. Decisão de UX
