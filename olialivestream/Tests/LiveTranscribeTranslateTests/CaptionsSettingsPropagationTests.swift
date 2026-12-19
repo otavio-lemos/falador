@@ -118,6 +118,12 @@ import AppKit
         trigger(transparencyMenu?.item(withTitle: "80%"))
         #expect(viewModel.liveTranslationSettings.transparency == 80)
 
+        trigger(menu.item(withTitle: "Opacidade")?.submenu?.item(withTitle: "30%"))
+        #expect(viewModel.liveTranslationSettings.opacity == 30)
+
+        trigger(menu.item(withTitle: "Blur")?.submenu?.item(withTitle: "90%"))
+        #expect(viewModel.liveTranslationSettings.blur == 90)
+
         trigger(menu.item(withTitle: "Exibir")?.submenu?.item(withTitle: "Transcrição"))
         #expect(viewModel.liveTranslationSettings.showsTranscript == false)
         #expect(viewModel.liveTranslationSettings.showsTranslation == true)

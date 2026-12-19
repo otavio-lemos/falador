@@ -8,14 +8,21 @@ struct CaptionsMenuBarMenu: View {
 
     /// 0-100% in 10% steps, plus the exact slider value when it is between
     /// steps so the checkmark always matches.
-    private var transparencyOptions: [Int] {
+    private func percentageOptions(_ current: Int) -> [Int] {
         var options = Array(stride(from: 0, through: 100, by: 10))
-        let current = viewModel.liveTranslationSettings.transparency
         if !options.contains(current) {
             options.append(current)
             options.sort()
         }
         return options
+    }
+
+    private func percentagePicker(_ title: String, current: Int, set: @escaping (Int) -> Void) -> some View {
+        Picker(title, selection: Binding(get: { current }, set: { set($0) })) {
+            ForEach(percentageOptions(current), id: \.self) { percent in
+                Text("\(percent)%").tag(percent)
+            }
+        }
     }
 
     var body: some View {
@@ -72,13 +79,14 @@ struct CaptionsMenuBarMenu: View {
             }
         }
 
-        Picker("Transparência", selection: Binding(
-            get: { viewModel.liveTranslationSettings.transparency },
-            set: { percent in viewModel.updateSettings { $0.transparency = percent } }
-        )) {
-            ForEach(transparencyOptions, id: \.self) { percent in
-                Text("\(percent)%").tag(percent)
-            }
+        percentagePicker("Transparência", current: viewModel.liveTranslationSettings.transparency) { percent in
+            viewModel.updateSettings { $0.transparency = percent }
+        }
+        percentagePicker("Opacidade", current: viewModel.liveTranslationSettings.opacity) { percent in
+            viewModel.updateSettings { $0.opacity = percent }
+        }
+        percentagePicker("Blur", current: viewModel.liveTranslationSettings.blur) { percent in
+            viewModel.updateSettings { $0.blur = percent }
         }
 
         Divider()
@@ -138,14 +146,10 @@ final class CaptionsDockMenuController: NSObject {
         }
         menu.addItem(submenu("Tamanho da fonte", sizeMenu))
 
-        // NSMenu has no slider; percentages stand in for the transparency bar.
-        let transparencyMenu = NSMenu()
-        for percent in stride(from: 0, through: 100, by: 10) {
-            let item = option("\(percent)%", checked: settings.transparency == percent, action: #selector(selectTransparency(_:)))
-            item.representedObject = percent
-            transparencyMenu.addItem(item)
-        }
-        menu.addItem(submenu("Transparência", transparencyMenu))
+        // NSMenu has no slider; percentages stand in for the bars.
+        menu.addItem(percentageMenu(title: "Transparência", value: settings.transparency, action: #selector(selectTransparency(_:))))
+        menu.addItem(percentageMenu(title: "Opacidade", value: settings.opacity, action: #selector(selectOpacity(_:))))
+        menu.addItem(percentageMenu(title: "Blur", value: settings.blur, action: #selector(selectBlur(_:))))
 
         menu.addItem(.separator())
         menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause)))
@@ -169,6 +173,16 @@ final class CaptionsDockMenuController: NSObject {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = menu
         return item
+    }
+
+    private func percentageMenu(title: String, value: Int, action: Selector) -> NSMenuItem {
+        let menu = NSMenu()
+        for percent in stride(from: 0, through: 100, by: 10) {
+            let item = option("\(percent)%", checked: value == percent, action: action)
+            item.representedObject = percent
+            menu.addItem(item)
+        }
+        return submenu(title, menu)
     }
 
     private func languageMenu(title: String, selected: String, action: Selector) -> NSMenuItem {
@@ -221,6 +235,16 @@ final class CaptionsDockMenuController: NSObject {
     @objc private func selectTransparency(_ sender: NSMenuItem) {
         guard let percent = sender.representedObject as? Int else { return }
         viewModel.updateSettings { $0.transparency = percent }
+    }
+
+    @objc private func selectOpacity(_ sender: NSMenuItem) {
+        guard let percent = sender.representedObject as? Int else { return }
+        viewModel.updateSettings { $0.opacity = percent }
+    }
+
+    @objc private func selectBlur(_ sender: NSMenuItem) {
+        guard let percent = sender.representedObject as? Int else { return }
+        viewModel.updateSettings { $0.blur = percent }
     }
 
     @objc private func togglePause() {

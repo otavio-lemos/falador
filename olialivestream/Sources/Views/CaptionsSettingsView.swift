@@ -74,17 +74,30 @@ struct CaptionsSettingsView: View {
             }
             .pickerStyle(.menu)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Transparência: \(settings.transparency)%")
-                Slider(
-                    value: Binding(
-                        get: { Double(settings.transparency) },
-                        set: { value in viewModel.updateSettings { $0.transparency = Int(value) } }
-                    ),
-                    in: 0...100,
-                    step: 1
-                )
+            percentageSlider(title: "Transparência", value: settings.transparency) { value in
+                viewModel.updateSettings { $0.transparency = value }
             }
+            percentageSlider(title: "Opacidade", value: settings.opacity) { value in
+                viewModel.updateSettings { $0.opacity = value }
+            }
+            percentageSlider(title: "Blur", value: settings.blur) { value in
+                viewModel.updateSettings { $0.blur = value }
+            }
+        }
+    }
+
+    private func percentageSlider(title: String, value: Int, set: @escaping (Int) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(title): \(value)%")
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { set(Int($0)) }
+                ),
+                in: 0...100,
+                step: 1
+            )
+            .accessibilityLabel(title)
         }
     }
 

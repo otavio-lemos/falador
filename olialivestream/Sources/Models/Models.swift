@@ -90,6 +90,8 @@ struct LiveTranslationSettings: Equatable, Sendable {
     var textColor: LiveTranslationTextColor
     var backgroundColor: LiveTranslationBackgroundColor
     var transparency: Int
+    var opacity: Int
+    var blur: Int
 
     init(
         displayMode: LiveTranslationDisplayMode = .both,
@@ -97,7 +99,9 @@ struct LiveTranslationSettings: Equatable, Sendable {
         fontSize: LiveTranslationFontSize = .medium,
         textColor: LiveTranslationTextColor = .white,
         backgroundColor: LiveTranslationBackgroundColor = .black,
-        transparency: Int = 50
+        transparency: Int = 50,
+        opacity: Int = 50,
+        blur: Int = 50
     ) {
         self.displayMode = displayMode
         self.layout = layout
@@ -105,6 +109,8 @@ struct LiveTranslationSettings: Equatable, Sendable {
         self.textColor = textColor
         self.backgroundColor = backgroundColor
         self.transparency = transparency
+        self.opacity = opacity
+        self.blur = blur
     }
 
     var translationEnabled: Bool {
@@ -136,9 +142,20 @@ struct LiveTranslationSettings: Equatable, Sendable {
         }
     }
 
-    /// Maps transparency percentage (0-100) to background opacity (1.0-0.0).
+    /// Maps transparency percentage (0-100) to overall background opacity
+    /// (1.0-0.0).
     var backgroundOpacity: Double {
         1.0 - Double(transparency) / 100.0
+    }
+
+    /// Background color opacity (0.0-1.0).
+    var colorOpacity: Double {
+        Double(opacity) / 100.0
+    }
+
+    /// Blur material opacity (0.0-1.0).
+    var blurOpacity: Double {
+        Double(blur) / 100.0
     }
 }
 

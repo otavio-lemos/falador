@@ -59,13 +59,6 @@ struct LiveTranslationPanel: View {
         }
     }
 
-    /// Real transparency: the blur itself fades with the slider (down to a
-    /// faint 20% so text stays legible), and the background color applies at
-    /// `backgroundOpacity`.
-    private var materialOpacity: Double {
-        0.2 + 0.8 * settings.backgroundOpacity
-    }
-
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
@@ -94,14 +87,18 @@ struct LiveTranslationPanel: View {
             }
             .frame(width: panelSize.width, height: panelSize.height)
             .background {
+                // Three independent user controls: transparency scales the
+                // whole background, blur scales the material, opacity scales
+                // the background color.
                 ZStack {
                     RoundedRectangle(cornerRadius: 20)
                         .fill(.thinMaterial)
-                        .opacity(materialOpacity)
+                        .opacity(settings.blurOpacity)
                     RoundedRectangle(cornerRadius: 20)
                         .fill(backgroundColor)
-                        .opacity(settings.backgroundOpacity)
+                        .opacity(settings.colorOpacity)
                 }
+                .opacity(settings.backgroundOpacity)
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 20)
