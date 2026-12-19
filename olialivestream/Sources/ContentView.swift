@@ -28,11 +28,15 @@ struct ContentView: View {
 
     private var liveTranslationOnlyView: some View {
         VStack(spacing: 16) {
-            // Toggle to exit only-translation mode
+            // Toggle to exit only-translation mode. Deliberately NOT disabled
+            // while running: switching it off reveals the Stop controls, the
+            // safe direction. (The running + only-translation state is
+            // unreachable because the full-mode toggle is locked.)
             Toggle("Somente Translation ao Vivo", isOn: Binding(
                 get: { viewModel.liveTranslationSettings.onlyTranslationDisplay },
                 set: { viewModel.liveTranslationSettings.onlyTranslationDisplay = $0 }
             ))
+            .accessibilityIdentifier("onlyTranslationToggle")
 
             settingsControls
 
@@ -53,11 +57,15 @@ struct ContentView: View {
 
     private var fullContentView: some View {
         VStack(spacing: 16) {
-            // Toggle to enter only-translation mode
+            // Toggle to enter only-translation mode. Locked while a capture
+            // session is starting or running: switching would hide the Stop
+            // controls of an active recording (fix round 1).
             Toggle("Somente Translation ao Vivo", isOn: Binding(
                 get: { viewModel.liveTranslationSettings.onlyTranslationDisplay },
                 set: { viewModel.liveTranslationSettings.onlyTranslationDisplay = $0 }
             ))
+            .disabled(viewModel.captureSessionActive)
+            .accessibilityIdentifier("onlyTranslationToggle")
 
             languagePickers
             stateMessage
@@ -67,7 +75,8 @@ struct ContentView: View {
                 get: { viewModel.sessionSettings.recordingEnabled },
                 set: { viewModel.sessionSettings.recordingEnabled = $0 }
             ))
-            .disabled(viewModel.isRunning || isRequestingPermissions)
+            .disabled(viewModel.captureSessionActive)
+            .accessibilityIdentifier("recordingToggle")
             Button {
                 Task { await viewModel.toggleCapture() }
             } label: {
@@ -77,7 +86,8 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(viewModel.isRunning ? .red : .accentColor)
-            .disabled(isRequestingPermissions)
+            .disabled(viewModel.isRequestingPermissions)
+            .accessibilityIdentifier("captureButton")
             textPanel(title: "Transcrição ao vivo", text: viewModel.transcriptText, placeholder: "A fala reconhecida aparecerá aqui.")
             textPanel(title: "Tradução ao vivo", text: viewModel.translatedText, placeholder: "A tradução aparecerá aqui.")
         }
@@ -139,7 +149,7 @@ struct ContentView: View {
             languagePicker(title: "Idioma de origem", selection: $viewModel.sourceLanguage)
             languagePicker(title: "Idioma de destino", selection: $viewModel.targetLanguage)
         }
-        .disabled(viewModel.isRunning || isRequestingPermissions)
+        .disabled(viewModel.captureSessionActive)
     }
 
     private func languagePicker(title: String, selection: Binding<String>) -> some View {
@@ -173,11 +183,6 @@ struct ContentView: View {
         }
         .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var isRequestingPermissions: Bool {
-        if case .requestingPermissions = viewModel.state { return true }
-        return false
     }
 
     private func textPanel(title: String, text: String, placeholder: String) -> some View {

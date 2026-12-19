@@ -54,6 +54,19 @@ final class LiveTTViewModel: ObservableObject {
         return false
     }
 
+    var isRequestingPermissions: Bool {
+        if case .requestingPermissions = state { return true }
+        return false
+    }
+
+    /// True while capture is starting (requesting permissions) or running.
+    /// The UI locks view-switching toggles (only-translation, recording) with
+    /// it so an active or starting recording can never be hidden without
+    /// visible Stop controls.
+    var captureSessionActive: Bool {
+        isRunning || isRequestingPermissions
+    }
+
     func runTranslationSession(_ session: TranslationSession) async {
         for await text in transcriptUpdates {
             guard Task.isCancelled == false else { return }

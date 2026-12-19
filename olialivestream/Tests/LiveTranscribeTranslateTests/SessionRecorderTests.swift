@@ -41,6 +41,35 @@ final class FakeTranslationService: TranslationService {
     }
 }
 
+/// Fake whose startTranscribing suspends until released, so tests can observe
+/// the .requestingPermissions state mid-start.
+@MainActor
+final class SlowFakeTranscriptionService: TranscriptionService {
+    var startEnteredContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func startTranscribing(
+        languageCode: String,
+        bufferHandler: ((AVAudioPCMBuffer) -> Void)?,
+        onUpdate: @escaping @MainActor (String) -> Void,
+        onFailure: @escaping @MainActor (String) -> Void
+    ) async throws {
+        startEnteredContinuation?.resume()
+        startEnteredContinuation = nil
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            releaseContinuation = cont
+        }
+        onUpdate("Hello world")
+    }
+
+    func releaseStart() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+
+    func stop() async {}
+}
+
 // MARK: - Helpers
 
 private func makeTempBaseURL() -> URL {
@@ -238,5 +267,53 @@ private func makeFakeBuffer(frameCount: AVAudioFrameCount = 1_024) -> AVAudioPCM
         viewModel.sessionSettings.recordingEnabled = false
         #expect(viewModel.isRunning == false)
         #expect(viewModel.state == .idle)
+    }
+}
+
+// MARK: - Capture-controls lock (fix round 1: only-translation toggle)
+
+@Suite @MainActor struct CaptureControlsLockTests {
+
+    @Test func captureSessionActiveIsFalseWhenIdle() {
+        let viewModel = LiveTTViewModel(
+            transcriptionService: FakeTranscriptionService(),
+            translationService: FakeTranslationService(),
+            sessionRecorder: SessionRecorder(sessionsBaseURL: makeTempBaseURL())
+        )
+
+        #expect(viewModel.isRunning == false)
+        #expect(viewModel.isRequestingPermissions == false)
+        #expect(viewModel.captureSessionActive == false)
+    }
+
+    @Test func captureSessionActiveLocksControlsWhileStartingAndRunning() async {
+        let baseURL = makeTempBaseURL()
+        defer { try? FileManager.default.removeItem(at: baseURL) }
+        let service = SlowFakeTranscriptionService()
+        let viewModel = LiveTTViewModel(
+            transcriptionService: service,
+            translationService: FakeTranslationService(),
+            sessionRecorder: SessionRecorder(sessionsBaseURL: baseURL)
+        )
+
+        let startTask = Task { await viewModel.start() }
+
+        // Suspend until the fake service is inside startTranscribing: by then
+        // the view model must already be requesting permissions.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            service.startEnteredContinuation = cont
+        }
+        #expect(viewModel.state == .requestingPermissions)
+        #expect(viewModel.isRequestingPermissions == true)
+        #expect(viewModel.captureSessionActive == true)
+
+        service.releaseStart()
+        await startTask.value
+        #expect(viewModel.state == .running)
+        #expect(viewModel.captureSessionActive == true)
+
+        await viewModel.stop()
+        #expect(viewModel.state == .idle)
+        #expect(viewModel.captureSessionActive == false)
     }
 }
