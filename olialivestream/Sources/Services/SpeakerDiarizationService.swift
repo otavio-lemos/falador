@@ -1,4 +1,5 @@
 import Foundation
+import FluidAudio
 
 /// One speaker turn produced by a ``SpeakerDiarizing`` adapter: which
 /// anonymous speaker spoke during which time range of the saved audio.
@@ -97,5 +98,43 @@ struct SpeakerDiarizationService {
             ))
         }
         return identified
+    }
+}
+
+/// Real on-device speaker-diarization adapter backed by **FluidAudio's
+/// offline batch pipeline** (pyannote Community-1: powerset segmentation +
+/// WeSpeaker embeddings + VBx clustering), running fully on device via
+/// Core ML. The session audio is processed locally and **never uploaded**.
+///
+/// Usage: `prepareModels()` downloads and compiles the Core ML model bundles
+/// on first use (HuggingFace repo `FluidInference/speaker-diarization-coreml`,
+/// ~129 MB) into the app's model cache directory; later runs reuse the
+/// cache. For a fully offline/air-gapped build, set `ModelHub.offlineMode =
+/// true` and bundle the models, or override `ModelRegistry.baseURL` to a
+/// mirror.
+///
+/// Licenses/attribution: the FluidAudio SDK is **Apache-2.0**; the
+/// Community-1 model artifacts are **CC-BY-4.0** (pyannote Community-1
+/// pipeline, WeSpeaker embeddings, PLDA parameters from BUT Speech@FIT) —
+/// attribution must name pyannote, WeSpeaker, BUT Speech@FIT and Fluid
+/// Inference, link CC-BY-4.0, and note the files are modified Core ML
+/// conversions.
+///
+/// `segments` is accepted per the ``SpeakerDiarizing`` contract for context;
+/// the alignment of these time-based turns to the transcript segments
+/// happens in ``SpeakerDiarizationService/identify(segments:audioURL:)`` by
+/// timestamp overlap.
+struct FluidAudioSpeakerDiarizer: SpeakerDiarizing {
+    func identifySpeakers(in segments: [TranscriptSegment], audioURL: URL) async throws -> [SpeakerTurn] {
+        let manager = OfflineDiarizerManager()
+        try await manager.prepareModels()
+        let result = try await manager.process(audioURL)
+        return result.segments.map { segment in
+            SpeakerTurn(
+                startTime: TimeInterval(segment.startTimeSeconds),
+                endTime: TimeInterval(segment.endTimeSeconds),
+                speakerID: segment.speakerId
+            )
+        }
     }
 }
