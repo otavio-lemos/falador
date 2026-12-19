@@ -52,6 +52,18 @@ struct LiveTranslationPanel: View {
         textColor.opacity(0.65)
     }
 
+    /// Blur percentage mapped to real material strength; 0% means no blur.
+    private var blurMaterial: Material? {
+        switch settings.blur {
+        case ..<1: nil
+        case ..<20: .ultraThinMaterial
+        case ..<40: .thinMaterial
+        case ..<60: .regularMaterial
+        case ..<80: .thickMaterial
+        default: .ultraThickMaterial
+        }
+    }
+
     private var backgroundColor: Color {
         switch settings.backgroundColor {
         case .white: .white
@@ -87,13 +99,13 @@ struct LiveTranslationPanel: View {
             }
             .frame(width: panelSize.width, height: panelSize.height)
             .background {
-                // Three independent user controls: transparency scales the
-                // whole background, blur scales the material, opacity scales
-                // the background color.
+                // Blur = strength of the blur of what is behind the panel,
+                // opacity = alpha of the background color only, transparency
+                // = alpha of the whole background.
                 ZStack {
-                    RoundedRectangle(cornerRadius: 20)
-                        .fill(.thinMaterial)
-                        .opacity(settings.blurOpacity)
+                    if let blurMaterial {
+                        RoundedRectangle(cornerRadius: 20).fill(blurMaterial)
+                    }
                     RoundedRectangle(cornerRadius: 20)
                         .fill(backgroundColor)
                         .opacity(settings.colorOpacity)

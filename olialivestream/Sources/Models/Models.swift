@@ -152,11 +152,6 @@ struct LiveTranslationSettings: Equatable, Sendable {
     var colorOpacity: Double {
         Double(opacity) / 100.0
     }
-
-    /// Blur material opacity (0.0-1.0).
-    var blurOpacity: Double {
-        Double(blur) / 100.0
-    }
 }
 
 struct LanguageCode: Identifiable, Hashable, Sendable {

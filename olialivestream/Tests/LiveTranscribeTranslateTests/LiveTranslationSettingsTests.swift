@@ -17,14 +17,13 @@ import Testing
         #expect(settings.opacity == 50)
         #expect(settings.blur == 50)
         #expect(settings.colorOpacity == 0.5)
-        #expect(settings.blurOpacity == 0.5)
     }
 
     @Test func opacityAndBlurMapIndependently() {
         let settings = LiveTranslationSettings(transparency: 20, opacity: 80, blur: 35)
         #expect(settings.backgroundOpacity == 0.8)
         #expect(settings.colorOpacity == 0.8)
-        #expect(settings.blurOpacity == 0.35)
+        #expect(settings.blur == 35)
     }
 
     // MARK: - Transparency to opacity mapping
