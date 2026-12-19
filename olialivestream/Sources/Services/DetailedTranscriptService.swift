@@ -1,0 +1,265 @@
+import AVFoundation
+import Foundation
+import Speech
+
+/// A time-indexed transcription segment as delivered by an indexed Speech
+/// API, before mapping to ``TranscriptSegment``. `timestamp`/`duration` are
+/// real recognizer-provided values — never fabricated.
+struct RawTranscriptSegment: Equatable, Sendable {
+    let text: String
+    let timestamp: TimeInterval
+    let duration: TimeInterval
+}
+
+/// Provides time-indexed transcription segments for a saved audio file.
+///
+/// The production implementation is ``AppleIndexedSegmentProvider``; tests
+/// inject fakes.
+protocol IndexedSegmentProviding: Sendable {
+    func indexedSegments(from audioURL: URL, locale: Locale) async throws -> [RawTranscriptSegment]
+}
+
+enum DetailedTranscriptError: LocalizedError, Equatable {
+    /// No indexed Speech API could provide real timestamps for this
+    /// audio/locale combination.
+    case indexedTranscriptionUnavailable(String)
+    /// The audio was transcribed but produced zero segments.
+    case noSegmentsRecognized
+
+    var errorDescription: String? {
+        switch self {
+        case .indexedTranscriptionUnavailable(let message):
+            "A transcrição indexada com timestamps está indisponível: \(message)"
+        case .noSegmentsRecognized:
+            "O áudio da sessão não produziu segmentos transcritos; nenhum timestamp foi inventado."
+        }
+    }
+}
+
+/// Post-session pipeline: detailed transcript with timestamps from the saved
+/// session audio.
+///
+/// Strictly separate from the live transcription/translation path — nothing
+/// here reads from or writes to live capture. Speaker labels are provisional
+/// ("Pessoa 1") until Task 5 adds diarization; no summary is produced here.
+final class DetailedTranscriptService {
+    /// File name of the detailed-transcript artifact saved next to the
+    /// session audio. The original `session_transcript.txt` is never
+    /// overwritten.
+    static let detailedTranscriptFileName = "session_transcript_detailed.txt"
+    /// Provisional speaker label applied to every segment until Task 5.
+    static let provisionalSpeakerLabel = "Pessoa 1"
+
+    private let segmentProvider: any IndexedSegmentProviding
+    let locale: Locale
+
+    init(locale: Locale = Locale(identifier: "pt-BR"), segmentProvider: (any IndexedSegmentProviding)? = nil) {
+        self.locale = locale
+        self.segmentProvider = segmentProvider ?? AppleIndexedSegmentProvider()
+    }
+
+    /// Transcribes the saved session audio with Apple's indexed Speech APIs
+    /// and returns the detailed transcript segments.
+    ///
+    /// - Segments keep the recognizer's original order (no re-sorting).
+    /// - Each segment carries a provisional speaker label and real
+    ///   timestamp/duration values, formattable as `HH:mm:ss`.
+    /// - The detailed transcript is saved as a NEW artifact
+    ///   (`session_transcript_detailed.txt`) next to the audio file, with the
+    ///   original live `transcript` embedded for traceability. The original
+    ///   transcript file is never modified.
+    ///
+    /// Throws ``DetailedTranscriptError/indexedTranscriptionUnavailable(_:)``
+    /// when no indexed API can provide real timestamps — timestamps are
+    /// never fabricated — and ``DetailedTranscriptError/noSegmentsRecognized``
+    /// when the audio yields no segments.
+    @discardableResult
+    func process(audioURL: URL, transcript: String) async throws -> [TranscriptSegment] {
+        let rawSegments = try await segmentProvider.indexedSegments(from: audioURL, locale: locale)
+        guard !rawSegments.isEmpty else {
+            throw DetailedTranscriptError.noSegmentsRecognized
+        }
+        let segments = rawSegments.map { raw in
+            TranscriptSegment(
+                text: raw.text,
+                speakerLabel: Self.provisionalSpeakerLabel,
+                timestamp: raw.timestamp,
+                duration: raw.duration
+            )
+        }
+        try saveDetailedTranscript(segments: segments, originalTranscript: transcript, audioURL: audioURL)
+        return segments
+    }
+
+    /// Writes the detailed-transcript artifact next to the session audio and
+    /// returns its URL. Never touches the original transcript file.
+    @discardableResult
+    private func saveDetailedTranscript(
+        segments: [TranscriptSegment],
+        originalTranscript: String,
+        audioURL: URL
+    ) throws -> URL {
+        let artifactURL = audioURL
+            .deletingLastPathComponent()
+            .appending(component: Self.detailedTranscriptFileName)
+        var lines: [String] = [
+            "Detailed transcript — speaker labels are provisional (diarization pending Task 5).",
+            "Source audio: \(audioURL.lastPathComponent)",
+            "Original transcript: \(originalTranscript)",
+            "",
+        ]
+        for segment in segments {
+            lines.append(
+                "[\(segment.formattedTimestamp)] \(segment.speakerLabel): \(segment.text) [duração \(segment.formattedDuration)]"
+            )
+        }
+        let content = lines.joined(separator: "\n") + "\n"
+        try content.write(to: artifactURL, atomically: true, encoding: .utf8)
+        return artifactURL
+    }
+}
+
+/// Production segment provider backed by Apple's indexed Speech APIs.
+///
+/// Tier priority:
+/// 1. `SpeechTranscriber` + `SpeechAnalyzer` (macOS 26/iOS 26+) with the
+///    time-indexed preset — each result carries the real time range of the
+///    recognized utterance.
+/// 2. `SFSpeechURLRecognitionRequest` (available across the whole macOS 15 /
+///    iOS 18 deployment range) — `SFTranscriptionSegment.timestamp` and
+///    `.duration` are populated for file-based requests.
+///
+/// When neither tier can run for the given locale, throws
+/// ``DetailedTranscriptError/indexedTranscriptionUnavailable(_:)`` — real
+/// timestamps are never replaced with fabricated ones.
+struct AppleIndexedSegmentProvider: IndexedSegmentProviding {
+    /// Forces the URL-request tier, skipping `SpeechTranscriber`. Used to
+    /// validate both tiers on systems where both are available.
+    let forcesURLRequestFallback: Bool
+
+    init(forcesURLRequestFallback: Bool = false) {
+        self.forcesURLRequestFallback = forcesURLRequestFallback
+    }
+
+    func indexedSegments(from audioURL: URL, locale: Locale) async throws -> [RawTranscriptSegment] {
+        if !forcesURLRequestFallback,
+           #available(macOS 26, iOS 26, *),
+           SpeechTranscriber.isAvailable {
+            if await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil {
+                return try await transcriberSegments(from: audioURL, locale: locale)
+            }
+        }
+        return try await urlRequestSegments(from: audioURL, locale: locale)
+    }
+
+    // MARK: - Tier 1: SpeechTranscriber / SpeechAnalyzer (macOS 26, iOS 26+)
+
+    @available(macOS 26, iOS 26, *)
+    private func transcriberSegments(from audioURL: URL, locale: Locale) async throws -> [RawTranscriptSegment] {
+        let audioFile = try AVAudioFile(forReading: audioURL)
+        let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedTranscriptionWithAlternatives)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+        // Collect the time-indexed results while the analyzer walks the file.
+        // Each result carries the real time range of the recognized utterance.
+        async let collected = transcriber.results.reduce(into: [RawTranscriptSegment]()) { partial, result in
+            partial.append(RawTranscriptSegment(
+                text: String(result.text.characters),
+                timestamp: result.range.start.seconds,
+                duration: result.range.duration.seconds
+            ))
+        }
+
+        if let lastSample = try await analyzer.analyzeSequence(from: audioFile) {
+            try await analyzer.finalizeAndFinish(through: lastSample)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        return try await collected
+    }
+
+    // MARK: - Tier 2: SFSpeechURLRecognitionRequest (macOS 10.15+, iOS 10+)
+
+    private func urlRequestSegments(from audioURL: URL, locale: Locale) async throws -> [RawTranscriptSegment] {
+        let speechStatus = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard speechStatus == .authorized else {
+            throw DetailedTranscriptError.indexedTranscriptionUnavailable(
+                "Permissão de reconhecimento de fala não concedida para \(locale.identifier)."
+            )
+        }
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            throw DetailedTranscriptError.indexedTranscriptionUnavailable(
+                "Nenhum reconocedor de fala disponível para \(locale.identifier)."
+            )
+        }
+        guard recognizer.supportsOnDeviceRecognition else {
+            // Keep the app's on-device-only stance: session audio is never
+            // sent to the network.
+            throw DetailedTranscriptError.indexedTranscriptionUnavailable(
+                "Reconhecimento on-device indisponível para \(locale.identifier)."
+            )
+        }
+
+        let request = SFSpeechURLRecognitionRequest(url: audioURL)
+        request.requiresOnDeviceRecognition = true
+
+        let result: SFSpeechRecognitionResult = try await withCheckedThrowingContinuation { continuation in
+            let box = RecognitionContinuationBox()
+            let task = recognizer.recognitionTask(with: request) { result, error in
+                if let error {
+                    box.resume(continuation, throwing: error)
+                } else if let result, result.isFinal {
+                    box.resume(continuation, returning: result)
+                }
+            }
+            box.task = task // retain the task until the terminal event
+        }
+        // SFTranscription.segments are in spoken order; for file-based
+        // requests each segment carries the recognizer's real
+        // timestamp/duration.
+        return result.bestTranscription.segments.map { segment in
+            RawTranscriptSegment(
+                text: segment.substring,
+                timestamp: segment.timestamp,
+                duration: segment.duration
+            )
+        }
+    }
+}
+
+/// Guards a checked continuation against double-resume: the recognition
+/// handler can fire again after a terminal event. Also retains the recognition
+/// task until that event so the task is not released mid-flight.
+private final class RecognitionContinuationBox {
+    private let lock = NSLock()
+    private var resumed = false
+    var task: SFSpeechRecognitionTask?
+
+    func resume(
+        _ continuation: CheckedContinuation<SFSpeechRecognitionResult, Error>,
+        returning result: SFSpeechRecognitionResult
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return }
+        resumed = true
+        task = nil
+        continuation.resume(returning: result)
+    }
+
+    func resume(
+        _ continuation: CheckedContinuation<SFSpeechRecognitionResult, Error>,
+        throwing error: Error
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return }
+        resumed = true
+        task = nil
+        continuation.resume(throwing: error)
+    }
+}
