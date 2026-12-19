@@ -16,6 +16,10 @@ protocol TranscriptionService: AnyObject {
         onFailure: @escaping @MainActor (String) -> Void
     ) async throws
     func stop() async
+    /// Stops capturing audio without ending the recognition session, so a
+    /// later `resume()` continues the same transcript.
+    func pause() async
+    func resume() async throws
 }
 
 @MainActor
@@ -25,6 +29,7 @@ final class SpeechTranscriptionService: TranscriptionService {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isTapInstalled = false
     private var recognitionGeneration = 0
+    private var bufferHandler: ((AVAudioPCMBuffer) -> Void)?
 
     func startTranscribing(
         languageCode: String,
@@ -56,6 +61,7 @@ final class SpeechTranscriptionService: TranscriptionService {
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         recognitionRequest = request
+        self.bufferHandler = bufferHandler
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
@@ -98,6 +104,37 @@ final class SpeechTranscriptionService: TranscriptionService {
         }
     }
 
+    func pause() async {
+        guard audioEngine.isRunning else { return }
+        audioEngine.stop()
+        if isTapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            isTapInstalled = false
+        }
+    }
+
+    func resume() async throws {
+        guard let request = recognitionRequest, isTapInstalled == false else { return }
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw TranscriptionError.microphoneUnavailable
+        }
+        let handler = bufferHandler
+        inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
+            request.append(buffer)
+            handler?(buffer)
+        }
+        isTapInstalled = true
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            await pause()
+            throw TranscriptionError.audioStartFailed(error.localizedDescription)
+        }
+    }
+
     func stop() async {
         recognitionGeneration += 1
         if audioEngine.isRunning {
@@ -111,6 +148,7 @@ final class SpeechTranscriptionService: TranscriptionService {
         recognitionTask?.cancel()
         recognitionRequest = nil
         recognitionTask = nil
+        bufferHandler = nil
         #if os(iOS)
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

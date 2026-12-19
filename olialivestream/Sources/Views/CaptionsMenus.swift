@@ -1,0 +1,198 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// The same options as the gear popover, presented as the menu bar extra.
+struct CaptionsMenuBarMenu: View {
+    @ObservedObject var viewModel: LiveTTViewModel
+
+    var body: some View {
+        Toggle("Transcrição", isOn: Binding(
+            get: { viewModel.liveTranslationSettings.showsTranscript },
+            set: { shown in viewModel.updateSettings { $0.setShowsTranscript(shown) } }
+        ))
+        .disabled(!viewModel.liveTranslationSettings.showsTranslation)
+
+        Toggle("Tradução", isOn: Binding(
+            get: { viewModel.liveTranslationSettings.showsTranslation },
+            set: { shown in viewModel.updateSettings { $0.setShowsTranslation(shown) } }
+        ))
+        .disabled(!viewModel.liveTranslationSettings.showsTranscript)
+
+        Divider()
+
+        Picker("Disposição", selection: Binding(
+            get: { viewModel.liveTranslationSettings.layout },
+            set: { layout in viewModel.updateSettings { $0.layout = layout } }
+        )) {
+            ForEach(LiveTranslationLayout.allCases, id: \.self) { layout in
+                Text(layout.displayName).tag(layout)
+            }
+        }
+
+        Picker("Idioma de origem", selection: $viewModel.sourceLanguage) {
+            ForEach(LanguageCode.supported) { language in
+                Text("\(language.name) (\(language.code))").tag(language.code)
+            }
+        }
+        .disabled(viewModel.captureSessionActive)
+
+        Picker("Idioma de destino", selection: $viewModel.targetLanguage) {
+            ForEach(LanguageCode.supported) { language in
+                Text("\(language.name) (\(language.code))").tag(language.code)
+            }
+        }
+        .disabled(viewModel.captureSessionActive)
+
+        Picker("Cor da fonte", selection: Binding(
+            get: { viewModel.liveTranslationSettings.textColor },
+            set: { color in viewModel.updateSettings { $0.textColor = color } }
+        )) {
+            ForEach(LiveTranslationTextColor.allCases, id: \.self) { color in
+                Text(color.displayName).tag(color)
+            }
+        }
+
+        Picker("Tamanho da fonte", selection: Binding(
+            get: { viewModel.liveTranslationSettings.fontSize },
+            set: { size in viewModel.updateSettings { $0.fontSize = size } }
+        )) {
+            ForEach(LiveTranslationFontSize.allCases, id: \.self) { size in
+                Text(size.displayName).tag(size)
+            }
+        }
+
+        Divider()
+
+        Button(viewModel.isPaused ? "Retomar" : "Pausar") {
+            Task { await viewModel.togglePause() }
+        }
+        .disabled(!viewModel.isRunning)
+
+        Button("Sair") {
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+/// Builds the Dock icon's right-click menu with the same options.
+@MainActor
+final class CaptionsDockMenuController: NSObject {
+    private let viewModel: LiveTTViewModel
+
+    init(viewModel: LiveTTViewModel) {
+        self.viewModel = viewModel
+    }
+
+    func makeMenu() -> NSMenu {
+        let settings = viewModel.liveTranslationSettings
+        let menu = NSMenu()
+
+        let showMenu = NSMenu()
+        showMenu.addItem(option("Transcrição", checked: settings.showsTranscript, action: #selector(toggleTranscript), enabled: settings.showsTranslation))
+        showMenu.addItem(option("Tradução", checked: settings.showsTranslation, action: #selector(toggleTranslation), enabled: settings.showsTranscript))
+        menu.addItem(submenu("Exibir", showMenu))
+
+        let layoutMenu = NSMenu()
+        for layout in LiveTranslationLayout.allCases {
+            let item = option(layout.displayName, checked: settings.layout == layout, action: #selector(selectLayout(_:)))
+            item.representedObject = layout.rawValue
+            layoutMenu.addItem(item)
+        }
+        menu.addItem(submenu("Disposição", layoutMenu))
+
+        menu.addItem(languageMenu(title: "Idioma de origem", selected: viewModel.sourceLanguage, action: #selector(selectSource(_:))))
+        menu.addItem(languageMenu(title: "Idioma de destino", selected: viewModel.targetLanguage, action: #selector(selectTarget(_:))))
+
+        let colorMenu = NSMenu()
+        for color in LiveTranslationTextColor.allCases {
+            let item = option(color.displayName, checked: settings.textColor == color, action: #selector(selectTextColor(_:)))
+            item.representedObject = color.rawValue
+            colorMenu.addItem(item)
+        }
+        menu.addItem(submenu("Cor da fonte", colorMenu))
+
+        let sizeMenu = NSMenu()
+        for size in LiveTranslationFontSize.allCases {
+            let item = option(size.displayName, checked: settings.fontSize == size, action: #selector(selectFontSize(_:)))
+            item.representedObject = size.rawValue
+            sizeMenu.addItem(item)
+        }
+        menu.addItem(submenu("Tamanho da fonte", sizeMenu))
+
+        menu.addItem(.separator())
+        menu.addItem(option(viewModel.isPaused ? "Retomar" : "Pausar", checked: false, action: #selector(togglePause), enabled: viewModel.isRunning))
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quit.target = NSApp
+        menu.addItem(quit)
+
+        return menu
+    }
+
+    private func option(_ title: String, checked: Bool, action: Selector, enabled: Bool = true) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = checked ? .on : .off
+        item.isEnabled = enabled
+        return item
+    }
+
+    private func submenu(_ title: String, _ menu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        return item
+    }
+
+    private func languageMenu(title: String, selected: String, action: Selector) -> NSMenuItem {
+        let menu = NSMenu()
+        let enabled = !viewModel.captureSessionActive
+        for language in LanguageCode.supported {
+            let item = option("\(language.name) (\(language.code))", checked: language.code == selected, action: action, enabled: enabled)
+            item.representedObject = language.code
+            menu.addItem(item)
+        }
+        return submenu(title, menu)
+    }
+
+    @objc private func toggleTranscript() {
+        viewModel.updateSettings { $0.setShowsTranscript(!$0.showsTranscript) }
+    }
+
+    @objc private func toggleTranslation() {
+        viewModel.updateSettings { $0.setShowsTranslation(!$0.showsTranslation) }
+    }
+
+    @objc private func selectLayout(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let layout = LiveTranslationLayout(rawValue: raw) else { return }
+        viewModel.updateSettings { $0.layout = layout }
+    }
+
+    @objc private func selectSource(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        viewModel.sourceLanguage = code
+    }
+
+    @objc private func selectTarget(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        viewModel.targetLanguage = code
+    }
+
+    @objc private func selectTextColor(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let color = LiveTranslationTextColor(rawValue: raw) else { return }
+        viewModel.updateSettings { $0.textColor = color }
+    }
+
+    @objc private func selectFontSize(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let size = LiveTranslationFontSize(rawValue: raw) else { return }
+        viewModel.updateSettings { $0.fontSize = size }
+    }
+
+    @objc private func togglePause() {
+        Task { await viewModel.togglePause() }
+    }
+}
+#endif

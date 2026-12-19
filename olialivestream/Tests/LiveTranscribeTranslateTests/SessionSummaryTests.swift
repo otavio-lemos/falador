@@ -52,6 +52,20 @@ private actor FakeSessionSummaryGenerator: SessionSummaryGenerating {
         #expect(summary.tasksByPerson == ["Pessoa 2": ["Vou enviar o plano hoje."]])
     }
 
+    @Test func fallbackRecognizesExplicitEnglishTasksBySpeaker() {
+        let englishSegments = [
+            TranscriptSegment(text: "I will send the report.", speakerLabel: "Pessoa 1", timestamp: 0, duration: 2),
+            TranscriptSegment(text: "I need to review the plan.", speakerLabel: "Pessoa 2", timestamp: 2, duration: 2),
+        ]
+
+        let summary = SessionSummaryService.fallback(segments: englishSegments)
+
+        #expect(summary.tasksByPerson == [
+            "Pessoa 1": ["I will send the report."],
+            "Pessoa 2": ["I need to review the plan."],
+        ])
+    }
+
     @Test func summarizeEmptyTranscriptDoesNotCallGenerator() async {
         let generator = FakeSessionSummaryGenerator(result: .success(SessionSummary(
             discussedPoints: ["Não deve aparecer"],

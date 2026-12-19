@@ -154,7 +154,7 @@
 			);
 			mainGroup = A10000000000000000000003;
 			packageReferences = (
-				1DF7E7CC30D60E50009A97E1 /* XCLocalSwiftPackageReference "FluidAudio" */,
+				1DF7E7CC30D60E50009A97E1 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 			);
 			productRefGroup = A10000000000000000000004 /* Products */;
 			projectDirPath = "";
@@ -212,8 +212,8 @@
 		A10000000000000000000030 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ARCHS = arm64;
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
 				ENABLE_TESTING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
@@ -227,8 +227,8 @@
 		A10000000000000000000031 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ARCHS = arm64;
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = auto;
@@ -356,17 +356,21 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		1DF7E7CC30D60E50009A97E1 /* XCLocalSwiftPackageReference "FluidAudio" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = FluidAudio;
+/* Begin XCRemoteSwiftPackageReference section */
+		1DF7E7CC30D60E50009A97E1 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
 		};
-/* End XCLocalSwiftPackageReference section */
+/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		1DF7E7CD30D60E50009A97E1 /* FluidAudio */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1DF7E7CC30D60E50009A97E1 /* XCLocalSwiftPackageReference "FluidAudio" */;
+			package = 1DF7E7CC30D60E50009A97E1 /* XCRemoteSwiftPackageReference "FluidAudio" */;
 			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */

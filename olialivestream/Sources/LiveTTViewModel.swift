@@ -18,6 +18,7 @@ final class LiveTTViewModel: ObservableObject {
     @Published private(set) var transcriptText = ""
     @Published private(set) var translatedText = ""
     @Published private(set) var state: AppState = .idle
+    @Published private(set) var isPaused = false
     @Published var liveTranslationSettings = LiveTranslationSettings()
     /// Item 4 toggle: record and save the session. Flipping it does not start
     /// or stop capture by itself; it only takes effect on the next `start()`.
@@ -167,11 +168,44 @@ final class LiveTTViewModel: ObservableObject {
         return TranslationSession.Configuration(source: sourceLanguage, target: targetLanguage)
     }
 
+    /// Single place where settings change, so every entry point (gear, Dock,
+    /// menu bar, app menu) updates the published value the same way.
+    func updateSettings(_ mutate: (inout LiveTranslationSettings) -> Void) {
+        var settings = liveTranslationSettings
+        mutate(&settings)
+        liveTranslationSettings = settings
+    }
+
     func toggleCapture() async {
         if isRunning {
             await stop()
         } else {
             await start()
+        }
+    }
+
+    func togglePause() async {
+        if isPaused {
+            await resume()
+        } else {
+            await pause()
+        }
+    }
+
+    func pause() async {
+        guard isRunning, isPaused == false else { return }
+        await transcriptionService.pause()
+        isPaused = true
+    }
+
+    func resume() async {
+        guard isRunning, isPaused else { return }
+        do {
+            try await transcriptionService.resume()
+            isPaused = false
+        } catch {
+            state = .error(error.localizedDescription)
+            await stop()
         }
     }
 
@@ -183,6 +217,7 @@ final class LiveTTViewModel: ObservableObject {
         detailedSegments = []
         sessionSummary = nil
         postSessionError = nil
+        isPaused = false
         state = .requestingPermissions
 
         do {
@@ -216,6 +251,7 @@ final class LiveTTViewModel: ObservableObject {
     }
 
     func stop() async {
+        isPaused = false
         await transcriptionService.stop()
         if recordingCaptureSession {
             recordingCaptureSession = false

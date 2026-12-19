@@ -25,15 +25,29 @@ enum LiveTranslationFontSize: String, CaseIterable, Sendable {
 
 /// Text color options for the live translation panel.
 enum LiveTranslationTextColor: String, CaseIterable, Sendable {
-    case yellow
     case white
-    case black
+    case gray
+    case yellow
 
     var displayName: String {
         switch self {
-        case .yellow: "Amarelo"
         case .white: "Branco"
-        case .black: "Preto"
+        case .gray: "Cinza"
+        case .yellow: "Amarelo"
+        }
+    }
+}
+
+/// Whether caption boxes stay together as one container or move/resize as
+/// independent boxes on screen.
+enum LiveTranslationLayout: String, CaseIterable, Sendable {
+    case joined
+    case separated
+
+    var displayName: String {
+        switch self {
+        case .joined: "Juntas"
+        case .separated: "Separadas"
         }
     }
 }
@@ -51,27 +65,75 @@ enum LiveTranslationBackgroundColor: String, CaseIterable, Sendable {
     }
 }
 
+/// What the live captions area shows. One field keeps "translation off" and
+/// "only translation" from combining into an impossible state.
+enum LiveTranslationDisplayMode: String, CaseIterable, Sendable {
+    case transcriptionOnly
+    case both
+    case translationOnly
+
+    var displayName: String {
+        switch self {
+        case .transcriptionOnly: "Somente transcrição"
+        case .both: "Transcrição + Tradução"
+        case .translationOnly: "Somente tradução"
+        }
+    }
+}
+
 /// Display and personalization settings for the live translation panel.
 /// Does not affect translation, recording, or transcription processing.
 struct LiveTranslationSettings: Equatable, Sendable {
-    var onlyTranslationDisplay: Bool
+    var displayMode: LiveTranslationDisplayMode
+    var layout: LiveTranslationLayout
     var fontSize: LiveTranslationFontSize
     var textColor: LiveTranslationTextColor
     var backgroundColor: LiveTranslationBackgroundColor
     var transparency: Int
 
     init(
-        onlyTranslationDisplay: Bool = false,
+        displayMode: LiveTranslationDisplayMode = .both,
+        layout: LiveTranslationLayout = .joined,
         fontSize: LiveTranslationFontSize = .medium,
         textColor: LiveTranslationTextColor = .white,
         backgroundColor: LiveTranslationBackgroundColor = .black,
         transparency: Int = 50
     ) {
-        self.onlyTranslationDisplay = onlyTranslationDisplay
+        self.displayMode = displayMode
+        self.layout = layout
         self.fontSize = fontSize
         self.textColor = textColor
         self.backgroundColor = backgroundColor
         self.transparency = transparency
+    }
+
+    var translationEnabled: Bool {
+        displayMode != .transcriptionOnly
+    }
+
+    var showsTranscript: Bool {
+        displayMode != .translationOnly
+    }
+
+    var showsTranslation: Bool {
+        displayMode != .transcriptionOnly
+    }
+
+    /// At least one of the two lines always stays visible.
+    mutating func setShowsTranscript(_ shown: Bool) {
+        if shown {
+            if displayMode == .translationOnly { displayMode = .both }
+        } else if displayMode == .both {
+            displayMode = .translationOnly
+        }
+    }
+
+    mutating func setShowsTranslation(_ shown: Bool) {
+        if shown {
+            if displayMode == .transcriptionOnly { displayMode = .both }
+        } else if displayMode == .both {
+            displayMode = .transcriptionOnly
+        }
     }
 
     /// Maps transparency percentage (0-100) to background opacity (1.0-0.0).

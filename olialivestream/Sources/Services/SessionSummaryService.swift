@@ -56,7 +56,7 @@ final class SessionSummaryService: SessionSummarizing {
         var tasks: [String: [String]] = [:]
         for segment in segments {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let taskCue = #"\b(vou|preciso|precisamos|devo|devemos|farei|faremos|task|todo|pendente)\b"#
+            let taskCue = #"\b(vou|preciso|precisamos|devo|devemos|farei|faremos|task|todo|pendente|i will|i need|i'll|we will|we need)\b"#
             guard !text.isEmpty,
                   text.range(of: taskCue, options: [.regularExpression, .caseInsensitive]) != nil else {
                 continue

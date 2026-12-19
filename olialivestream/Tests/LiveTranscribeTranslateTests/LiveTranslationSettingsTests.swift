@@ -7,7 +7,9 @@ import Testing
 
     @Test func defaultSettingsHaveExpectedValues() {
         let settings = LiveTranslationSettings()
-        #expect(settings.onlyTranslationDisplay == false)
+        #expect(settings.displayMode == .both)
+        #expect(settings.translationEnabled == true)
+        #expect(settings.layout == .joined)
         #expect(settings.fontSize == .medium)
         #expect(settings.textColor == .white)
         #expect(settings.backgroundColor == .black)
@@ -49,8 +51,13 @@ import Testing
     }
 
     @Test func textColorHasThreeCases() {
-        let colors: [LiveTranslationTextColor] = [.yellow, .white, .black]
+        let colors: [LiveTranslationTextColor] = [.white, .gray, .yellow]
         #expect(colors.count == 3)
+    }
+
+    @Test func layoutHasTwoCases() {
+        let layouts: [LiveTranslationLayout] = [.joined, .separated]
+        #expect(layouts.count == 2)
     }
 
     @Test func backgroundColorHasTwoCases() {
@@ -62,18 +69,48 @@ import Testing
 
     @Test func customInitializationSetsAllValues() {
         let settings = LiveTranslationSettings(
-            onlyTranslationDisplay: true,
+            displayMode: .translationOnly,
+            layout: .separated,
             fontSize: .large,
             textColor: .yellow,
             backgroundColor: .white,
             transparency: 30
         )
-        #expect(settings.onlyTranslationDisplay == true)
+        #expect(settings.displayMode == .translationOnly)
+        #expect(settings.translationEnabled == true)
+        #expect(settings.layout == .separated)
         #expect(settings.fontSize == .large)
         #expect(settings.textColor == .yellow)
         #expect(settings.backgroundColor == .white)
         #expect(settings.transparency == 30)
         #expect(settings.backgroundOpacity == 0.7)
+    }
+
+    @Test func transcriptionOnlyDisablesTranslation() {
+        let settings = LiveTranslationSettings(displayMode: .transcriptionOnly)
+        #expect(settings.translationEnabled == false)
+    }
+
+    @Test func showsFlagsMatchDisplayMode() {
+        let onlyTranscript = LiveTranslationSettings(displayMode: .transcriptionOnly)
+        #expect(onlyTranscript.showsTranscript && !onlyTranscript.showsTranslation)
+        let both = LiveTranslationSettings(displayMode: .both)
+        #expect(both.showsTranscript && both.showsTranslation)
+        let onlyTranslation = LiveTranslationSettings(displayMode: .translationOnly)
+        #expect(!onlyTranslation.showsTranscript && onlyTranslation.showsTranslation)
+    }
+
+    @Test func uncheckingLastLineKeepsItVisible() {
+        var settings = LiveTranslationSettings(displayMode: .transcriptionOnly)
+        settings.setShowsTranscript(false)
+        #expect(settings.showsTranscript == true)
+
+        settings.setShowsTranslation(true)
+        #expect(settings.displayMode == .both)
+        settings.setShowsTranscript(false)
+        #expect(settings.displayMode == .translationOnly)
+        settings.setShowsTranslation(false)
+        #expect(settings.showsTranslation == true)
     }
 
     // MARK: - Equatable

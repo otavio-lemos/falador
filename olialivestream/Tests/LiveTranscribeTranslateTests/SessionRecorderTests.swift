@@ -26,6 +26,17 @@ final class FakeTranscriptionService: TranscriptionService {
         bufferHandler?(buffer)
     }
 
+    var pauseCount = 0
+    var resumeCount = 0
+
+    func pause() async {
+        pauseCount += 1
+    }
+
+    func resume() async throws {
+        resumeCount += 1
+    }
+
     func stop() async {}
 }
 
@@ -67,6 +78,8 @@ final class SlowFakeTranscriptionService: TranscriptionService {
         releaseContinuation = nil
     }
 
+    func pause() async {}
+    func resume() async throws {}
     func stop() async {}
 }
 
